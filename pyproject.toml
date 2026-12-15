@@ -10,6 +10,7 @@ dev = [
     "mypy>=1.13",
     "pytest>=8.3",
     "poethepoet>=0.31",
+    "pandas-stubs>=2.2",
 ]
 
 [tool.uv]
@@ -39,6 +40,8 @@ python_version = "3.12"
 strict = true
 files = [
     "packages/iip_core/src", "packages/iip_core/tests",
+    "packages/iip_dataset/src", "packages/iip_dataset/tests",
+    "scripts",
     "services/producer/src", "services/producer/tests",
     "services/processor/src", "services/processor/tests",
     "services/scorer/src", "services/scorer/tests",

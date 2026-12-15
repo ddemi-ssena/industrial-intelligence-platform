@@ -1,0 +1,8 @@
+{
+  "dataset": "metropt3",
+  "source_url": "https://archive.ics.uci.edu/static/public/791/metropt+3+dataset.zip",
+  "csv_member": "MetroPT3(AirCompressor).csv",
+  "csv_sha256": "db30ccb4ea402e3c8bf2c99db06e288d4f2a772f6928f9dbe26a920d69793e24",
+  "csv_bytes": 218300507,
+  "recorded_at": "2026-12-15T15:36:00+00:00"
+}

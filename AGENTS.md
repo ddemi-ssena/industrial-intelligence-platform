@@ -49,6 +49,7 @@ and installed dependencies before adding machinery.
 - Python 3.12, one `uv` workspace (`packages/*`, `services/*`, `ml`), one
   `uv.lock`. Add dependencies to the member that uses them, not the root.
 - `packages/iip_core` is pure domain logic with **no I/O**; services own I/O.
+  Dataset file I/O lives in `packages/iip_dataset`.
 - `ruff` (line length 100) and `mypy --strict` must pass.
 - Frontend: React 19 + TypeScript + Vite in `frontend/`, managed with `npm`.
 - Never commit `.env`, data under `data/` (except `data/reference/`), or
@@ -63,6 +64,8 @@ Run Python commands from the repo root and frontend commands from `frontend/`.
 - Python deps: `uv sync`
 - Frontend deps: `npm install` (in `frontend/`)
 - Env file: copy `.env.example` to `.env`
+- Dataset: `uv run python scripts/download_dataset.py` (downloads, verifies
+  the pinned SHA-256, writes `data/raw/metropt3.csv` and `.parquet`)
 
 **Python**
 

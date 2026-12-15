@@ -34,6 +34,9 @@ npm test -- --run
 npm run build
 cd ..
 
+# Dataset (~218 MB download, checksum-verified; writes data/raw/)
+uv run python scripts/download_dataset.py
+
 # Infrastructure
 cp .env.example .env        # local-only config; never committed
 docker compose --profile core up -d
@@ -56,6 +59,7 @@ docker compose --profile core down
 | Path | Purpose |
 |---|---|
 | `packages/iip_core` | Shared domain logic: schemas, validation, features. Pure Python, **no I/O**. |
+| `packages/iip_dataset` | MetroPT-3 I/O: download, checksum pin, typed CSV loader, Parquet copy |
 | `services/producer` | Replays the canonical dataset into Kafka |
 | `services/processor` | Validates, deduplicates and persists events (MongoDB, Redis, DLQ) |
 | `services/scorer` | Online anomaly scoring |
@@ -64,6 +68,7 @@ docker compose --profile core down
 | `dbt/`, `airflow/` | ELT models and orchestration (M3) |
 | `frontend/` | React + TypeScript dashboard |
 | `infra/compose/` | Container init scripts (topics, collections, indexes) |
+| `scripts/` | One-off CLIs, e.g. `download_dataset.py` |
 | `data/`, `warehouse/` | Local data, not committed. Only `data/reference/` is versioned. |
 | `docs/` | ADRs, concept guides, reports |
 
