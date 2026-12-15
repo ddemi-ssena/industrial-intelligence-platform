@@ -1,0 +1,101 @@
+# AGENTS.md
+
+Instructions for AI coding agents working in this project. Codex and other
+compatible tools read this file directly; Claude Code reads `CLAUDE.md`, which
+imports it.
+
+AI tools must not add AI attribution to commits or pull requests, including AI
+`Co-Authored-By` trailers or generated-by signatures. Preserve genuine human
+attribution.
+
+## What this is
+
+**Industrial Intelligence Platform**: real-time data engineering, anomaly
+detection and predictive-maintenance support built on the MetroPT-3 dataset
+(sensor readings from one metro train's air compressor), replayed as a live
+stream.
+
+- Streaming: producer -> Kafka -> processor -> MongoDB (time series, source of
+  truth) + Redis (derived, rebuildable live state) + DLQ.
+- Analytics: Airflow + dbt + DuckDB over Parquet.
+- ML: scikit-learn anomaly detectors tracked in MLflow; an online scorer.
+- Serving: FastAPI (history, live state, analytics, SSE) and a React +
+  TypeScript dashboard.
+
+Architecture decisions live in `docs/adr/`. Read the relevant ADR before
+changing persistence, identity, or Redis behavior.
+
+## Proportional engineering
+
+Build for established requirements, not hypothetical scale, threats, or future
+flexibility. Reuse existing code, the standard library, native platform features,
+and installed dependencies before adding machinery.
+
+- Unknown scale or extensibility defaults to the smaller reversible design. Do
+  not infer enterprise, multi-tenant, hostile-user, or compliance requirements.
+- Derive trust and data-integrity boundaries from actual reachability: untrusted
+  input, auth/session/ownership, shared persisted data, destructive operations,
+  payments, secrets, and sensitive data.
+- Ask only when an unknown materially changes behavior, architecture, persisted
+  data, interoperability, a real security boundary, or cost. Otherwise choose the
+  simplest repository-native implementation.
+- Add an abstraction, dependency, service, configuration surface, compatibility
+  layer, or security mechanism only for a current requirement.
+- Simplicity never removes real trust-boundary validation, data-loss prevention,
+  accessibility, explicit security requirements, configured tests, or project rules.
+
+## Conventions
+
+- Python 3.12, one `uv` workspace (`packages/*`, `services/*`, `ml`), one
+  `uv.lock`. Add dependencies to the member that uses them, not the root.
+- `packages/iip_core` is pure domain logic with **no I/O**; services own I/O.
+- `ruff` (line length 100) and `mypy --strict` must pass.
+- Frontend: React 19 + TypeScript + Vite in `frontend/`, managed with `npm`.
+- Never commit `.env`, data under `data/` (except `data/reference/`), or
+  `warehouse/` contents.
+
+## Commands
+
+Run Python commands from the repo root and frontend commands from `frontend/`.
+
+**Setup**
+
+- Python deps: `uv sync`
+- Frontend deps: `npm install` (in `frontend/`)
+- Env file: copy `.env.example` to `.env`
+
+**Python**
+
+- Format and auto-fix: `uv run poe fmt`
+- Lint (ruff + format check): `uv run poe lint`
+- Typecheck: `uv run poe typecheck`
+- Test: `uv run poe test`
+- All Python checks: `uv run poe check`
+
+**Frontend**
+
+- Dev server: `npm run dev` (http://localhost:5173)
+- Build: `npm run build`
+- Preview: `npm run preview`
+- Lint: `npm run lint`
+- Typecheck: `npm run typecheck`
+- Test: `npx vitest run` (`npm test` starts watch mode in a terminal)
+
+**Infrastructure**
+
+- Start core services (Kafka, MongoDB, Redis): `docker compose --profile core up -d`
+- Stop: `docker compose --profile core down`
+- Validate compose file: `docker compose config -q`
+
+There is no single combined Verify command yet; run `uv run poe check` and the
+frontend lint, typecheck, test, and build commands. No browser test harness is
+configured.
+
+## Testing
+
+Tests are configured and are a gate: logic-bearing changes ship with passing
+tests in the same diff.
+
+- Python: pytest, in each member's `tests/` directory.
+- Frontend: Vitest + Testing Library (jsdom), test files next to source
+  (`App.test.tsx`).

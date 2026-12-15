@@ -33,6 +33,10 @@ mlruns/
 mlartifacts/
 .ipynb_checkpoints/
 
+# --- Airflow / logs ---
+airflow/logs/
+*.log
+
 # --- dbt ---
 dbt/**/target/
 dbt/**/logs/
@@ -42,3 +46,9 @@ dbt/**/dbt_packages/
 .DS_Store
 Thumbs.db
 .idea/
+
+# AI Blueprint local workflow files
+.agents/
+.claude/
+blueprint/
+CLAUDE.md
