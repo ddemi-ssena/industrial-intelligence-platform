@@ -100,7 +100,7 @@ are stored as `0.0`/`1.0` floats and take no other value.
 
 | feature | consequence |
 |---|---|
-| 3 - time-series and failure records | Plot the gaps and regimes over time; check the PDF failure table, which numbers two rows `#1` and lists maintenance on 30 Apr for a failure starting 29 May. |
+| 3 - time-series and failure records | Done: see the [EDA report](eda-report.md). The PDF table is kept verbatim in `data/reference/failure_intervals.csv` with a `row` key, since it numbers two rows `#1` and lists maintenance on 30 Apr for a failure starting 29 May. |
 | 4 - event identity | The pinned file has no repeated timestamps, which matches ADR-0004 case G0. Feature 4 still runs its own measurement, including the 2020-03-29 DST-like gap check, which this profile does not single out. |
 | 6 - processor validation | Do not reject slightly negative pressures; they are normal near-zero readings. Digital fields must be `0.0` or `1.0`. Missing-value and duplicate paths cannot be exercised by replaying this file and need synthetic tests. |
 | 15 - feature engineering | Use time-based windows rather than row counts, and treat the multi-hour gaps as breaks. Regime (off, offloaded, loaded) dominates the distributions, so global thresholds such as the IQR fences above are poor anomaly signals. |

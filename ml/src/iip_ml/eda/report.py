@@ -2,36 +2,15 @@
 
 from collections.abc import Sequence
 
-import pandas as pd
 from iip_dataset import schema
 
+from iip_ml.eda.markdown import num as _num
+from iip_ml.eda.markdown import pct as _pct
+from iip_ml.eda.markdown import records as _records
+from iip_ml.eda.markdown import table as _table
 from iip_ml.eda.profile import Profile
 
 COMMAND = "uv run python scripts/profile_dataset.py"
-
-
-def _num(value: object) -> str:
-    if isinstance(value, bool):
-        return "yes" if value else "no"
-    if isinstance(value, int):
-        return f"{value:,}"
-    if isinstance(value, float):
-        return f"{value:,.0f}" if value.is_integer() and abs(value) >= 1000 else f"{value:,.4g}"
-    return str(value)
-
-
-def _pct(value: float) -> str:
-    return f"{value:.3f} %"
-
-
-def _table(headers: Sequence[str], rows: Sequence[Sequence[str]]) -> str:
-    lines = ["| " + " | ".join(headers) + " |", "|" + "---|" * len(headers)]
-    lines += ["| " + " | ".join(row) + " |" for row in rows]
-    return "\n".join(lines)
-
-
-def _records(df: pd.DataFrame) -> list[dict[str, object]]:
-    return [{str(k): v for k, v in row.items()} for row in df.to_dict("records")]
 
 
 def _sensor_label(sensor: str) -> str:

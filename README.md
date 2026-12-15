@@ -37,6 +37,7 @@ cd ..
 # Dataset (~218 MB download, checksum-verified; writes data/raw/)
 uv run python scripts/download_dataset.py
 uv run python scripts/profile_dataset.py   # regenerates docs/reports/data-profile.md
+uv run python scripts/explore_dataset.py   # regenerates docs/reports/eda-timeseries.md
 
 # Infrastructure
 cp .env.example .env        # local-only config; never committed
