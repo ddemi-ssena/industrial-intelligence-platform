@@ -1,9 +1,16 @@
 [project]
 name = "iip-producer"
 version = "0.1.0"
-description = "Replays the canonical MetroPT-3 dataset into Kafka."
+description = "Replays the pinned MetroPT-3 dataset into Kafka."
 requires-python = ">=3.12,<3.13"
-dependencies = ["iip-core"]
+dependencies = [
+    "confluent-kafka>=2.16.2",
+    "iip-core",
+    "iip-dataset",
+]
+
+[project.scripts]
+iip-producer = "iip_producer.cli:main"
 
 [build-system]
 requires = ["uv_build>=0.9,<0.10"]
@@ -11,4 +18,5 @@ build-backend = "uv_build"
 
 [tool.uv.sources]
 iip-core = { workspace = true }
+iip-dataset = { workspace = true }
 

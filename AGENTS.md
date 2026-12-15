@@ -93,6 +93,10 @@ Run Python commands from the repo root and frontend commands from `frontend/`.
 **Infrastructure**
 
 - Start core services (Kafka, MongoDB, Redis): `docker compose --profile core up -d`
+  (the one-shot `kafka-init` service creates the Kafka topics)
+- Replay the dataset into Kafka: `uv run iip-producer --speed max --limit 1000`
+  (`--speed N|max`, `--interval S`, `--start/--end`, `--limit`; see `--help`;
+  needs the core profile and the Parquet)
 - Stop: `docker compose --profile core down`
 - Validate compose file: `docker compose config -q`
 

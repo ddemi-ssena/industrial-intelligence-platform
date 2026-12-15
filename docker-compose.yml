@@ -1,7 +1,8 @@
 # Industrial Intelligence Platform — local environment
 #
 # Profiles (start only what you need; see docs/reports/resources.md for memory):
-#   core      Kafka, MongoDB, Redis            (M0; app services join in M2/M5)
+#   core      Kafka (+ one-shot kafka-init creating topics), MongoDB, Redis
+#             (M0; app services join in M2/M5)
 #   pipeline  Postgres + Airflow               (added in M3)
 #   ml        MLflow                           (added in M4)
 #
@@ -38,7 +39,7 @@ services:
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
       KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
-      # Topics are created explicitly (M2) with chosen partitions/retention — never by accident.
+      # Topics are created explicitly by kafka-init with chosen partitions/retention — never by accident.
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
       KAFKA_LOG_DIRS: /var/lib/kafka/data
       KAFKA_HEAP_OPTS: "-Xmx512m -Xms512m"
@@ -55,6 +56,23 @@ services:
       retries: 10
       start_period: 30s
     restart: unless-stopped
+
+  # One-shot topic creation (infra/compose/kafka/create-topics.sh). Exits 0 once the
+  # topics exist; rerunning `up` is a no-op because creation uses --if-not-exists.
+  kafka-init:
+    image: apache/kafka:4.3.2
+    profiles: ["core"]
+    depends_on:
+      kafka:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "/init/create-topics.sh"]
+    environment:
+      BOOTSTRAP: kafka:9092
+      KAFKA_HEAP_OPTS: "-Xmx64m"
+    volumes:
+      - ./infra/compose/kafka/create-topics.sh:/init/create-topics.sh:ro
+    mem_limit: 256m
+    restart: "no"
 
   # ---------------------------------------------------------------- MongoDB
   # Primary operational store (time series readings, events, DQ logs, ledger).

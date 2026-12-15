@@ -230,3 +230,41 @@ def test_issues_never_echo_values() -> None:
     secret = "do-not-log-this"
     result = ev.validate_event(_payload(source=secret, extra=secret))
     assert secret not in repr(result.issues).replace("'extra'", "")
+
+
+# ------------------------------------------------------------ row_to_event
+
+
+def test_row_to_event_valid_row() -> None:
+    result = ev.row_to_event(FIRST_ROW, _values())
+    assert result.issues == ()
+    assert result.event == ev.build_event(FIRST_ROW, _values())
+
+
+def test_row_to_event_reports_bad_literal_without_raising() -> None:
+    result = ev.row_to_event("2020-02-01T00:00:00", _values())
+    assert result.event is None
+    assert [(i.field, i.code) for i in result.issues] == [("timestamp", "invalid_timestamp")]
+
+
+def test_row_to_event_reports_bad_digital_value() -> None:
+    result = ev.row_to_event(FIRST_ROW, _values(LPS=0.5))
+    assert [(i.field, i.code) for i in result.issues] == [
+        ("sensor_data.LPS", "invalid_digital_value")
+    ]
+
+
+def test_row_to_event_collects_several_issues_in_order() -> None:
+    values = _values(TP2=float("nan"), COMP=2.0, Extra=1.0)
+    del values["Oil_level"]
+
+    result = ev.row_to_event("bad", values, machine_id=" ")
+
+    assert [(i.field, i.code) for i in result.issues] == [
+        ("machine_id", "empty_machine_id"),
+        ("timestamp", "invalid_timestamp"),
+        ("sensor_data.TP2", "non_finite_value"),
+        ("sensor_data.COMP", "invalid_digital_value"),
+        ("sensor_data.Oil_level", "missing_sensor"),
+        ("sensor_data.Extra", "unexpected_sensor"),
+    ]

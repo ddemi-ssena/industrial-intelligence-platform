@@ -128,25 +128,48 @@ def encode_event(event: SensorEvent) -> bytes:
     return json.dumps(to_wire(event), separators=(",", ":"), allow_nan=False).encode()
 
 
+def row_to_event(
+    source_timestamp: str,
+    values: Mapping[str, object],
+    machine_id: str = DEFAULT_MACHINE_ID,
+) -> ValidationResult:
+    """Convert one source row into an event, or every issue that prevents it. Never raises.
+
+    A non-canonical source literal is reported as `timestamp: invalid_timestamp` and a blank
+    machine as `machine_id: empty_machine_id`; sensor issues are reported alongside them.
+    """
+    ts = _parse(source_timestamp, _SOURCE_TS, _SOURCE_FORMAT)
+    if ts is not None and machine_id.strip():
+        return validate_event(
+            {
+                "event_id": event_id(machine_id, source_timestamp),
+                "machine_id": machine_id,
+                "timestamp": wire_timestamp(ts),
+                "sensor_data": dict(values),
+                "source": SOURCE,
+                "event_type": EVENT_TYPE,
+            }
+        )
+    issues: list[ValidationIssue] = []
+    if not machine_id.strip():
+        issues.append(ValidationIssue("machine_id", "empty_machine_id"))
+    if ts is None:
+        issues.append(ValidationIssue("timestamp", "invalid_timestamp"))
+    sensor_issues, _ = _check_sensors(values)
+    return ValidationResult(None, (*issues, *sensor_issues))
+
+
 def build_event(
     source_timestamp: str,
     values: Mapping[str, object],
     machine_id: str = DEFAULT_MACHINE_ID,
 ) -> SensorEvent:
     """Build a validated event from one source row; raises `ValueError` on invalid input."""
-    ts = _parse(source_timestamp, _SOURCE_TS, _SOURCE_FORMAT)
-    if ts is None:
+    if _parse(source_timestamp, _SOURCE_TS, _SOURCE_FORMAT) is None:
         raise ValueError(f"source timestamp is not YYYY-MM-DD HH:MM:SS: {source_timestamp!r}")
-    result = validate_event(
-        {
-            "event_id": event_id(machine_id, source_timestamp),
-            "machine_id": machine_id,
-            "timestamp": wire_timestamp(ts),
-            "sensor_data": dict(values),
-            "source": SOURCE,
-            "event_type": EVENT_TYPE,
-        }
-    )
+    if not machine_id.strip():
+        raise ValueError("machine_id must not be blank")
+    result = row_to_event(source_timestamp, values, machine_id)
     if result.event is None:
         codes = ", ".join(f"{i.field}:{i.code}" for i in result.issues)
         raise ValueError(f"invalid event: {codes}")
@@ -166,7 +189,7 @@ def _is_number(value: object) -> bool:
     return isinstance(value, int | float) and not isinstance(value, bool)
 
 
-def _check_sensors(data: Mapping[object, object]) -> tuple[list[ValidationIssue], dict[str, float]]:
+def _check_sensors(data: Mapping[str, object]) -> tuple[list[ValidationIssue], dict[str, float]]:
     issues: list[ValidationIssue] = []
     values: dict[str, float] = {}
     for name in SENSOR_NAMES:

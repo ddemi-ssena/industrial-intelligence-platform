@@ -44,6 +44,12 @@ uv run python scripts/measure_identity.py  # regenerates docs/reports/event-iden
 cp .env.example .env        # local-only config; never committed
 docker compose --profile core up -d
 docker compose --profile core ps      # kafka, mongo, redis should be "healthy"
+                                      # (kafka-init exits 0 after creating the topics)
+
+# Replay the dataset into Kafka (needs the core profile and the Parquet)
+uv run iip-producer --speed max --limit 1000   # fast smoke run
+uv run iip-producer --speed 60                 # one source minute per second
+uv run iip-producer --help                     # --interval, --start/--end, --limit
 docker compose --profile core down
 ```
 

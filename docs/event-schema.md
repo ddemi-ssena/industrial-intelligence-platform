@@ -75,3 +75,44 @@ Issues are ordered by field in wire order (sensors in the order listed above, th
 sensors alphabetically), followed by unexpected top-level fields alphabetically.
 
 Range checks and cleaning are not part of this contract; the processor (feature 6) owns them.
+
+## Topics
+
+Created by the one-shot `kafka-init` compose service
+([`infra/compose/kafka/create-topics.sh`](../infra/compose/kafka/create-topics.sh)) when the
+`core` profile starts. Auto-creation is disabled, so a typo never creates a topic.
+
+| topic | partitions | retention | carries |
+|---|---|---|---|
+| `sensor.raw` | 3 | 7 days | `SensorEvent` wire form, from the producer |
+| `sensor.processed` | 3 | 7 days | cleaned events, for the scorer (later features) |
+| `sensor.anomalies` | 1 | 7 days | scored anomalies (later features) |
+| `sensor.dlq` | 1 | 7 days | rejected rows and messages with their issue codes |
+
+All topics have replication factor 1 (single broker) and `cleanup.policy=delete`. Messages are
+keyed by `machine_id`, so one machine's readings stay in one partition and in order. Do not
+change a partition count without draining the topic first
+([ADR-0002](adr/0002-idempotent-timeseries-persistence.md)).
+
+## Producer-stage DLQ record
+
+When the producer cannot turn a source row into a valid event, it publishes this record to
+`sensor.dlq` instead and carries on. Key: `machine_id`. Value: compact UTF-8 JSON, keys in this
+order:
+
+```json
+{"stage":"producer","issues":[{"field":"sensor_data.LPS","code":"invalid_digital_value"}],
+ "machine_id":"METROPT_COMPRESSOR_01","source_row":123,"source_timestamp":"2020-02-01 00:00:10",
+ "original":{"TP2":1.5,"...":"...","LPS":0.5}}
+```
+
+| field | meaning |
+|---|---|
+| `stage` | `producer`; the processor will add its own value (feature 6) |
+| `issues` | the validation issues above, in the same order |
+| `machine_id` | machine the row belongs to |
+| `source_row` | the dataset's `index` value |
+| `source_timestamp` | the literal source timestamp, `YYYY-MM-DD HH:MM:SS` |
+| `original` | the row's sensor values in sensor order; NaN or infinity become `null` |
+
+The record has no wall-clock fields, so the same row always produces the same bytes.
