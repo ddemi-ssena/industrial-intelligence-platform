@@ -6,6 +6,7 @@ Short, plain-language explanations of each concept used in this project. They're
 |---|---|---|
 | [Why each technology](stack.md) | M0 | written |
 | [Docker Compose: profiles, healthchecks, memory limits](docker-compose.md) | M0 | written |
+| [Reading the sensor figures](reading-sensor-figures.md) | M1 | written |
 | Kafka: topics, partitions, consumer groups, offsets, rebalances, DLQ | M2 | planned |
 | Delivery guarantees and idempotency | M2 | planned |
 | Leases and fencing tokens | M2 | planned |

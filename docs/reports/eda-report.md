@@ -5,6 +5,7 @@ generated [time-series report](eda-timeseries.md) or the
 [data profile](data-profile.md); rerun `uv run python scripts/explore_dataset.py`
 and `uv run python scripts/profile_dataset.py` to regenerate them. Descriptions
 of shapes and trends are read from the figures and carry no extra numbers.
+New to these plots? Start with [reading the sensor figures](../concepts/reading-sensor-figures.md).
 
 ## Behaviour over time
 
