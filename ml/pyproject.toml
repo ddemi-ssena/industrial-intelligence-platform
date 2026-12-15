@@ -1,0 +1,14 @@
+[project]
+name = "iip-ml"
+version = "0.1.0"
+description = "Training and evaluation pipeline with MLflow tracking."
+requires-python = ">=3.12,<3.13"
+dependencies = ["iip-core"]
+
+[build-system]
+requires = ["uv_build>=0.9,<0.10"]
+build-backend = "uv_build"
+
+[tool.uv.sources]
+iip-core = { workspace = true }
+

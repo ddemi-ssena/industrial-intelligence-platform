@@ -1,0 +1,83 @@
+# ADR-0002: Idempotent persistence into a MongoDB time series collection
+
+- **Status:** Accepted (one open item, the delete spike, is resolved in M2)
+- **Date:** 2026-12-15
+
+## Context
+
+The Kafka → processor path is **at-least-once**, so the same event can be delivered more than once:
+
+- after a crash before the offset commit;
+- during a consumer rebalance;
+- during a replay.
+
+The assignment requires that duplicates never create duplicate *logical* readings and never inflate counters.
+
+`sensor_readings` must be a **time series collection**. The MongoDB manual (time series limitations page, read 2026-12-15) states:
+
+| Constraint | Effect on us |
+|---|---|
+| Unique indexes are not supported | Cannot enforce one document per `event_id` |
+| No writes inside multi-document transactions | The ledger update and the reading insert can never be atomic |
+| Updates may match and modify only the `metaField`; `upsert: true` is not allowed | No conditional insert ("insert only if token ≥ x") |
+| Deletes with arbitrary filters | **Not documented.** Verified by a spike in M2 |
+
+Timeout semantics (MongoDB and PyMongo docs, read 2026-12-15):
+
+- A client timeout (`timeoutMS` / CSOT) may leave the operation partially completed on the server.
+- `socketTimeoutMS` only stops the client waiting.
+- `maxTimeMS` interrupts only at interrupt points, and inserts may have been applied.
+- `wtimeout` never undoes a successful write.
+- **No timeout cancels a write reliably.**
+
+## Decision
+
+**Layer 1: partition ownership.**
+- Messages are keyed by `machine_id`. One consumer owns a partition at a time and processes it sequentially, so in steady state the same `event_id` is never processed concurrently.
+- Cooperative-sticky assignment and an `on_revoke` handler commit before a partition is released.
+- Rule: never change the partition count of `sensor.raw` without draining it first.
+
+**Layer 2: a lease plus fencing token in the regular collection `ingest_ledger`:**
+`{_id: event_id, state: CLAIMED|PERSISTED|DONE, owner, token, lease_until, persisted_token}`
+
+1. **Claim.** An atomic upsert takes the lease when the event is new or its lease has expired.
+   - It sets `lease_until = $$NOW + 60s` (server clock) and increments `token`.
+   - A DuplicateKey error means someone else holds a live lease, or the event is further along.
+2. **Insert the reading.**
+   - Fresh claim: insert directly.
+   - Takeover claim: check whether a copy exists first, and insert only if none does.
+   - The insert uses `j: true`. A **timeout means the outcome is UNKNOWN**: abandon, back off, and make no ledger, Redis or offset step.
+3. **Mark PERSISTED.** The update is conditional on `{owner, token}`; this is the fencing check.
+4. **Apply to Redis.** An idempotent Lua script (ADR-0003).
+5. **Mark DONE** (conditional on `{owner, token}`), publish `sensor.processed`, and commit the offset.
+
+**Fencing evaluation:**
+- Fencing is enforced on the ledger, on `machine_events` (a regular collection with conditional upserts) and on Redis.
+- It **cannot** be enforced on the time series insert, because storage can't check a token there.
+
+**So correctness relies on logical deduplication:**
+- The payload is a pure function of `event_id`: canonical dataset (ADR-0004) plus deterministic cleaning, with `processing_version` recorded. Every physical copy is therefore identical.
+- **Canonical copy:** the lowest `token`, tie-broken by the lowest `_id`. This always selects exactly one existing copy, including the lost-acknowledgement case, where the surviving copy carries an older token.
+- dbt staging and the API's raw-reading queries collapse on `event_id`. Long-range trends come from the deduplicated marts.
+- `DONE` implies at least one durable copy.
+- **Reconciliation** always detects duplicate groups (read-only). Repair deletes non-canonical copies only if the M2 spike proves it works; otherwise the collection is rebuilt from the deterministic source. Differing payloads are reported as conflicts, which indicate a bug.
+
+**Guarantee:** for every event that reaches `DONE` there is exactly one *logical* reading (≥ 1 physical copy, rarely 2), and counters are applied once per `event_id`.
+
+## Consequences
+
+- Each event costs a few extra small writes to the ledger. Throughput is measured in M2.
+- Rare physical duplicates are possible, but they are deterministic, detectable and invisible to consumers.
+- Testing it requires fault injection: crash after each step, lost acknowledgement, late write.
+
+## Plain-language summary
+
+MongoDB's time series storage is very efficient, but it can't be told "reject a second copy of this reading". So we keep a separate checklist (the ledger) recording which events we've handled, and give each attempt a numbered ticket.
+
+If a processor freezes and comes back late, its ticket is outdated, and everywhere we *can* check tickets, its writes are refused. In the one place we can't, a late write could add a second, identical copy. Because the copies are identical, and everyone who reads the data keeps only one per event ID, nothing downstream ever sees the duplicate.
+
+## How to explain this in an interview
+
+> "Kafka gives at-least-once delivery, so I made processing idempotent. A ledger with leases and fencing tokens protects every write that supports conditional checks.
+> The time series collection doesn't support unique indexes, transactions or conditional inserts, so there I rely on deterministic payloads plus read-side dedup with a canonical-copy rule, and I verify it with crash and lost-ack injection tests.
+> I don't call it exactly-once: it's at-least-once delivery with effectively-once processing."

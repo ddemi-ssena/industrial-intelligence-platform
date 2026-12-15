@@ -1,0 +1,44 @@
+# --- Python ---
+__pycache__/
+*.py[cod]
+.venv/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+*.egg-info/
+dist/
+build/
+
+# --- Node / frontend ---
+node_modules/
+frontend/dist/
+*.tsbuildinfo
+
+# --- Secrets / local config (never commit) ---
+.env
+.env.*
+!.env.example
+
+# --- Data (large / reproducible; only reference files are versioned) ---
+data/*
+!data/reference/
+!data/README.md
+warehouse/*
+!warehouse/.gitkeep
+
+# --- ML / notebooks ---
+mlruns/
+mlartifacts/
+.ipynb_checkpoints/
+
+# --- dbt ---
+dbt/**/target/
+dbt/**/logs/
+dbt/**/dbt_packages/
+
+# --- OS / editors ---
+.DS_Store
+Thumbs.db
+.idea/

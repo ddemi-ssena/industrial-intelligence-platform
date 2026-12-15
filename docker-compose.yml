@@ -1,0 +1,118 @@
+# Industrial Intelligence Platform — local environment
+#
+# Profiles (start only what you need; see docs/reports/resources.md for memory):
+#   core      Kafka, MongoDB, Redis            (M0; app services join in M2/M5)
+#   pipeline  Postgres + Airflow               (added in M3)
+#   ml        MLflow                           (added in M4)
+#
+#   cp .env.example .env
+#   docker compose --profile core up -d
+#
+# Every port is bound to 127.0.0.1 so nothing is exposed to your network.
+# Every service has a mem_limit so a runaway container cannot freeze the host.
+
+name: iip
+
+services:
+  # ------------------------------------------------------------------ Kafka
+  # Single-node KRaft (Kafka's built-in consensus; no ZooKeeper).
+  # Two client listeners:
+  #   PLAINTEXT  kafka:9092      -> for other containers on the compose network
+  #   EXTERNAL   localhost:9094  -> for tools/tests running on your Windows host
+  kafka:
+    image: apache/kafka:4.3.2
+    profiles: ["core"]
+    hostname: kafka
+    environment:
+      CLUSTER_ID: ${KAFKA_CLUSTER_ID:?set KAFKA_CLUSTER_ID in .env}
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:9094
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,EXTERNAL://localhost:${KAFKA_HOST_PORT:-9094}
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      # Single broker => internal topics cannot be replicated.
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      # Topics are created explicitly (M2) with chosen partitions/retention — never by accident.
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_HEAP_OPTS: "-Xmx512m -Xms512m"
+    ports:
+      - "127.0.0.1:${KAFKA_HOST_PORT:-9094}:9094"
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    mem_limit: 1200m
+    healthcheck:
+      # Small heap for the CLI so the check itself stays cheap.
+      test: ["CMD-SHELL", "KAFKA_HEAP_OPTS=-Xmx64m /opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null 2>&1"]
+      interval: 15s
+      timeout: 15s
+      retries: 10
+      start_period: 30s
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------- MongoDB
+  # Primary operational store (time series readings, events, DQ logs, ledger).
+  # WiredTiger cache is capped explicitly: by default it takes ~50% of (RAM - 1 GB).
+  mongo:
+    image: mongo:8.0.40
+    profiles: ["core"]
+    command: ["--wiredTigerCacheSizeGB", "0.5"]
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_ROOT_USERNAME:?set MONGO_ROOT_USERNAME in .env}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:?set MONGO_ROOT_PASSWORD in .env}
+    ports:
+      - "127.0.0.1:${MONGO_PORT:-27017}:27017"
+    volumes:
+      - mongo-data:/data/db
+    mem_limit: 1200m
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "quit(db.adminCommand('ping').ok ? 0 : 1)"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 20s
+    restart: unless-stopped
+
+  # ------------------------------------------------------------------ Redis
+  # Derived, rebuildable live state (latest reading, status, counters).
+  # noeviction: when full, Redis rejects writes instead of silently dropping keys —
+  # silently evicting idempotency markers would break duplicate protection.
+  redis:
+    image: redis:7.4.12-alpine
+    profiles: ["core"]
+    command:
+      - redis-server
+      - --maxmemory
+      - 512mb
+      - --maxmemory-policy
+      - noeviction
+      - --appendonly
+      - "yes"
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis-data:/data
+    mem_limit: 600m
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  # ------------------------------------------------------- pipeline profile
+  # (M3) postgres, airflow-api-server, airflow-scheduler, airflow-dag-processor
+
+  # ------------------------------------------------------------- ml profile
+  # (M4) mlflow
+
+volumes:
+  kafka-data:
+  mongo-data:
+  redis-data:

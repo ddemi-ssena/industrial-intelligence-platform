@@ -1,0 +1,84 @@
+# Industrial Intelligence Platform
+
+Real-time data engineering, anomaly detection and predictive-maintenance support built on the [MetroPT-3 dataset](https://archive.ics.uci.edu/dataset/791/metropt+3+dataset). The dataset contains sensor readings from the air production unit of a single metro train, and the platform replays them as a live stream.
+
+```
+MetroPT-3 ─► producer ─► Kafka ─► processor ─► MongoDB (history) + Redis (live state)
+                                       └─► scorer (ML) ─► anomalies
+Airflow ─► Mongo → Parquet → DuckDB → dbt marts        MLflow (experiments, model registry)
+FastAPI (REST + SSE) ─► React dashboard
+```
+
+> **Status: M0 (scaffold).** Tooling and infrastructure only. No application logic yet.
+> See [`docs/adr/`](docs/adr/) for the architecture decisions, and [`docs/concepts/`](docs/concepts/) for plain-language explanations.
+
+## Prerequisites
+
+- Docker Desktop (WSL2 backend). 16 GB of RAM is enough if you use the profiles; see [`docs/reports/resources.md`](docs/reports/resources.md).
+- [uv](https://docs.astral.sh/uv/) ≥ 0.9. It installs Python 3.12 for the project and does not touch your system Python.
+- Node.js ≥ 20 (developed on 24).
+
+## Quick start
+
+```bash
+# Python workspace (all services share one lockfile)
+uv python install 3.12
+uv sync --all-packages
+uv run poe check            # lint + typecheck + tests
+
+# Frontend
+cd frontend
+npm ci
+npm run lint
+npm test -- --run
+npm run build
+cd ..
+
+# Infrastructure
+cp .env.example .env        # local-only config; never committed
+docker compose --profile core up -d
+docker compose --profile core ps      # kafka, mongo, redis should be "healthy"
+docker compose --profile core down
+```
+
+## Python tasks
+
+| Command | What it does |
+|---|---|
+| `uv run poe fmt` | Auto-format and auto-fix |
+| `uv run poe lint` | `ruff check` + format check |
+| `uv run poe typecheck` | `mypy --strict` |
+| `uv run poe test` | `pytest` across all packages |
+| `uv run poe check` | All of the above |
+
+## Repository layout
+
+| Path | Purpose |
+|---|---|
+| `packages/iip_core` | Shared domain logic: schemas, validation, features. Pure Python, **no I/O**. |
+| `services/producer` | Replays the canonical dataset into Kafka |
+| `services/processor` | Validates, deduplicates and persists events (MongoDB, Redis, DLQ) |
+| `services/scorer` | Online anomaly scoring |
+| `services/api` | FastAPI: history, live state, analytics, SSE |
+| `ml/` | Training and evaluation with MLflow |
+| `dbt/`, `airflow/` | ELT models and orchestration (M3) |
+| `frontend/` | React + TypeScript dashboard |
+| `infra/compose/` | Container init scripts (topics, collections, indexes) |
+| `data/`, `warehouse/` | Local data, not committed. Only `data/reference/` is versioned. |
+| `docs/` | ADRs, concept guides, reports |
+
+## Milestones
+
+| | Milestone | Status |
+|---|---|---|
+| M0 | Scaffold | done |
+| M1 | Dataset exploration, data quality, event identity | — |
+| M2 | Streaming core (Kafka, MongoDB, Redis) + thin vertical slice | — |
+| M3 | ELT: Airflow, DuckDB, dbt | — |
+| M4 | Anomaly detection + MLflow | — |
+| M5 | Scorer, full API, dashboard | — |
+| M6 | Production readiness: CI, docs, demo | — |
+
+## Dataset and licence
+
+The MetroPT-3 dataset is by Davari, Veloso, Ribeiro and Gama (2021), published in the UCI Machine Learning Repository, DOI [10.24432/C5VW3R](https://doi.org/10.24432/C5VW3R), under CC BY 4.0. It covers one real compressor. Any additional machines shown in demos are explicitly marked as simulated.

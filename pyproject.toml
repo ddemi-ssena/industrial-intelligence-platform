@@ -1,0 +1,52 @@
+# Workspace root (virtual: it is not itself a package).
+# Each deployable lives in its own member with its own dependencies; uv.lock pins them all together.
+
+[tool.uv.workspace]
+members = ["packages/*", "services/*", "ml"]
+
+[dependency-groups]
+dev = [
+    "ruff>=0.8",
+    "mypy>=1.13",
+    "pytest>=8.3",
+    "poethepoet>=0.31",
+]
+
+[tool.uv]
+default-groups = ["dev"]
+
+# ---------------------------------------------------------------- tasks
+# Run with:  uv run poe <task>
+[tool.poe.tasks]
+fmt = { sequence = [{ cmd = "ruff format ." }, { cmd = "ruff check --fix ." }], help = "Auto-format and auto-fix lint issues" }
+lint = { sequence = [{ cmd = "ruff check ." }, { cmd = "ruff format --check ." }], help = "Lint and check formatting" }
+typecheck = { cmd = "mypy", help = "Static type checking (strict)" }
+test = { cmd = "pytest", help = "Run all Python tests" }
+check = { sequence = ["lint", "typecheck", "test"], help = "Everything CI runs for Python" }
+
+# ---------------------------------------------------------------- ruff
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+extend-exclude = ["frontend", "dbt", "notebooks"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "N", "SIM", "RUF"]
+
+# ---------------------------------------------------------------- mypy
+[tool.mypy]
+python_version = "3.12"
+strict = true
+files = [
+    "packages/iip_core/src", "packages/iip_core/tests",
+    "services/producer/src", "services/producer/tests",
+    "services/processor/src", "services/processor/tests",
+    "services/scorer/src", "services/scorer/tests",
+    "services/api/src", "services/api/tests",
+    "ml/src", "ml/tests",
+]
+
+# ---------------------------------------------------------------- pytest
+[tool.pytest.ini_options]
+testpaths = ["packages", "services", "ml"]
+addopts = ["--import-mode=importlib", "-ra", "--strict-markers"]

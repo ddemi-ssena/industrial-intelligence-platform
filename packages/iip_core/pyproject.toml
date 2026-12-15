@@ -1,0 +1,11 @@
+[project]
+name = "iip-core"
+version = "0.1.0"
+description = "Shared domain logic (schemas, validation, features). Pure Python, no I/O."
+requires-python = ">=3.12,<3.13"
+dependencies = []
+
+[build-system]
+requires = ["uv_build>=0.9,<0.10"]
+build-backend = "uv_build"
+
