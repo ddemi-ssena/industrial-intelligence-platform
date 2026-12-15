@@ -66,6 +66,8 @@ Run Python commands from the repo root and frontend commands from `frontend/`.
 - Env file: copy `.env.example` to `.env`
 - Dataset: `uv run python scripts/download_dataset.py` (downloads, verifies
   the pinned SHA-256, writes `data/raw/metropt3.csv` and `.parquet`)
+- Dataset profile: `uv run python scripts/profile_dataset.py` (regenerates
+  `docs/reports/data-profile.md` and its figures; needs the Parquet)
 
 **Python**
 
