@@ -6,4 +6,5 @@
 | [Data profile](data-profile.md) | Generated tables and figures behind the data quality report |
 | [EDA report](eda-report.md) | Written findings on behaviour over time, correlations, failure windows, label limits and leakage risks (M1) |
 | [Time series and failure records](eda-timeseries.md) | Generated tables and figures behind the EDA report |
+| [Event identity evidence](event-identity.md) | Generated ADR-0004 measurements: timestamp format, collisions, DST date, ID uniqueness |
 | [Resource usage](resources.md) | Memory budget and measurements per milestone |

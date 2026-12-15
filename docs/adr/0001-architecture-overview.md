@@ -17,7 +17,7 @@ The technology stack is fixed by the assignment: Python, Kafka, MongoDB, Redis, 
 ## Decision
 
 ```
-canonical dataset ─► producer ─► Kafka sensor.raw ─► processor ─┬─► MongoDB (history, source of truth)
+pinned dataset ────► producer ─► Kafka sensor.raw ─► processor ─┬─► MongoDB (history, source of truth)
                                                                 ├─► Redis (derived live state + pub/sub)
                                                                 ├─► Kafka sensor.dlq (rejected events)
                                                                 └─► Kafka sensor.processed ─► scorer ─► sensor.anomalies,

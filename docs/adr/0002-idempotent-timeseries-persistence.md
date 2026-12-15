@@ -56,7 +56,7 @@ Timeout semantics (MongoDB and PyMongo docs, read 2026-12-15):
 - It **cannot** be enforced on the time series insert, because storage can't check a token there.
 
 **So correctness relies on logical deduplication:**
-- The payload is a pure function of `event_id`: canonical dataset (ADR-0004) plus deterministic cleaning, with `processing_version` recorded. Every physical copy is therefore identical.
+- The payload is a pure function of `event_id`: checksum-pinned dataset with deterministic IDs (ADR-0004) plus deterministic cleaning, with `processing_version` recorded. Every physical copy is therefore identical.
 - **Canonical copy:** the lowest `token`, tie-broken by the lowest `_id`. This always selects exactly one existing copy, including the lost-acknowledgement case, where the surviving copy carries an older token.
 - dbt staging and the API's raw-reading queries collapse on `event_id`. Long-range trends come from the deduplicated marts.
 - `DONE` implies at least one durable copy.

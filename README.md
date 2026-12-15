@@ -38,6 +38,7 @@ cd ..
 uv run python scripts/download_dataset.py
 uv run python scripts/profile_dataset.py   # regenerates docs/reports/data-profile.md
 uv run python scripts/explore_dataset.py   # regenerates docs/reports/eda-timeseries.md
+uv run python scripts/measure_identity.py  # regenerates docs/reports/event-identity.md
 
 # Infrastructure
 cp .env.example .env        # local-only config; never committed
@@ -62,7 +63,7 @@ docker compose --profile core down
 |---|---|
 | `packages/iip_core` | Shared domain logic: schemas, validation, features. Pure Python, **no I/O**. |
 | `packages/iip_dataset` | MetroPT-3 I/O: download, checksum pin, typed CSV loader, Parquet copy |
-| `services/producer` | Replays the canonical dataset into Kafka |
+| `services/producer` | Replays the pinned dataset into Kafka |
 | `services/processor` | Validates, deduplicates and persists events (MongoDB, Redis, DLQ) |
 | `services/scorer` | Online anomaly scoring |
 | `services/api` | FastAPI: history, live state, analytics, SSE |
@@ -72,7 +73,7 @@ docker compose --profile core down
 | `infra/compose/` | Container init scripts (topics, collections, indexes) |
 | `scripts/` | One-off CLIs, e.g. `download_dataset.py` |
 | `data/`, `warehouse/` | Local data, not committed. Only `data/reference/` is versioned. |
-| `docs/` | ADRs, concept guides, [reports](docs/reports/README.md) |
+| `docs/` | ADRs, concept guides, [event schema](docs/event-schema.md), [reports](docs/reports/README.md) |
 
 ## Milestones
 

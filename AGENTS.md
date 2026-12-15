@@ -70,6 +70,8 @@ Run Python commands from the repo root and frontend commands from `frontend/`.
   `docs/reports/data-profile.md` and its figures; needs the Parquet)
 - Time-series EDA: `uv run python scripts/explore_dataset.py` (regenerates
   `docs/reports/eda-timeseries.md` and its figures; needs the Parquet)
+- Event identity evidence: `uv run python scripts/measure_identity.py`
+  (regenerates `docs/reports/event-identity.md`; needs the Parquet)
 
 **Python**
 
