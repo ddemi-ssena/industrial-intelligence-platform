@@ -93,7 +93,11 @@ Run Python commands from the repo root and frontend commands from `frontend/`.
 **Infrastructure**
 
 - Start core services (Kafka, MongoDB, Redis): `docker compose --profile core up -d`
-  (the one-shot `kafka-init` service creates the Kafka topics)
+  (the one-shot `kafka-init` service creates the Kafka topics, and `mongo-init` creates the
+  MongoDB collections, validators and indexes; re-run it with
+  `docker compose --profile core up -d mongo-init`)
+- Delete spike evidence: `uv run --env-file .env python scripts/spike_timeseries_delete.py`
+  (regenerates `docs/reports/timeseries-delete-spike.md`; needs the core profile)
 - Replay the dataset into Kafka: `uv run iip-producer --speed max --limit 1000`
   (`--speed N|max`, `--interval S`, `--start/--end`, `--limit`; see `--help`;
   needs the core profile and the Parquet)

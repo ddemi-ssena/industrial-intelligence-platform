@@ -1,6 +1,7 @@
 # ADR-0002: Idempotent persistence into a MongoDB time series collection
 
-- **Status:** Accepted (one open item, the delete spike, is resolved in M2)
+- **Status:** Accepted. The open item (the delete spike) was resolved on 2026-12-18; see the
+  [time series delete spike](../reports/timeseries-delete-spike.md).
 - **Date:** 2026-12-15
 
 ## Context
@@ -20,7 +21,8 @@ The assignment requires that duplicates never create duplicate *logical* reading
 | Unique indexes are not supported | Cannot enforce one document per `event_id` |
 | No writes inside multi-document transactions | The ledger update and the reading insert can never be atomic |
 | Updates may match and modify only the `metaField`; `upsert: true` is not allowed | No conditional insert ("insert only if token ≥ x") |
-| Deletes with arbitrary filters | **Not documented.** Verified by a spike in M2 |
+| Schema validators are not supported (measured on 8.0.40: `createCollection` and `collMod` both reject `validator`) | The reading shape is enforced in code on the single write path ([docs/mongodb.md](../mongodb.md)) |
+| Deletes with arbitrary filters | Not documented. **Measured on 8.0.40:** `delete_one` and `delete_many` filtered on `event_id` + `token` remove exactly the targeted copies ([spike](../reports/timeseries-delete-spike.md)) |
 
 Timeout semantics (MongoDB and PyMongo docs, read 2026-12-15):
 
@@ -60,7 +62,7 @@ Timeout semantics (MongoDB and PyMongo docs, read 2026-12-15):
 - **Canonical copy:** the lowest `token`, tie-broken by the lowest `_id`. This always selects exactly one existing copy, including the lost-acknowledgement case, where the surviving copy carries an older token.
 - dbt staging and the API's raw-reading queries collapse on `event_id`. Long-range trends come from the deduplicated marts.
 - `DONE` implies at least one durable copy.
-- **Reconciliation** always detects duplicate groups (read-only). Repair deletes non-canonical copies only if the M2 spike proves it works; otherwise the collection is rebuilt from the deterministic source. Differing payloads are reported as conflicts, which indicate a bug.
+- **Reconciliation** always detects duplicate groups (read-only). Repair deletes the non-canonical copies, targeted by `event_id` plus their `token` (the spike showed this works on MongoDB 8.0.40; deleting a same-token tie by `_id` is verified in feature 7c); rebuilding the collection from the deterministic source remains the fallback if a future server version changes this. Differing payloads are reported as conflicts, which indicate a bug.
 
 **Guarantee:** for every event that reaches `DONE` there is exactly one *logical* reading (≥ 1 physical copy, rarely 2), and counters are applied once per `event_id`.
 

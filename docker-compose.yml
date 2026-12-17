@@ -1,7 +1,8 @@
 # Industrial Intelligence Platform — local environment
 #
 # Profiles (start only what you need; see docs/reports/resources.md for memory):
-#   core      Kafka (+ one-shot kafka-init creating topics), MongoDB, Redis
+#   core      Kafka (+ one-shot kafka-init creating topics), MongoDB (+ one-shot mongo-init
+#             creating collections, validators, indexes), Redis
 #             (M0; app services join in M2/M5)
 #   pipeline  Postgres + Airflow               (added in M3)
 #   ml        MLflow                           (added in M4)
@@ -96,6 +97,27 @@ services:
       retries: 10
       start_period: 20s
     restart: unless-stopped
+
+  # One-shot collection setup (infra/compose/mongo/init-collections.js). Exits 0 once the
+  # collections, validators and indexes exist; rerunning `up` re-applies them without touching
+  # data, and an incompatible existing collection makes it exit non-zero. The script reads the
+  # credentials from the environment, so they never appear on a command line.
+  mongo-init:
+    image: mongo:8.0.40
+    profiles: ["core"]
+    depends_on:
+      mongo:
+        condition: service_healthy
+    entrypoint: ["mongosh", "--quiet", "--nodb", "--file", "/init/init-collections.js"]
+    environment:
+      MONGO_ROOT_USERNAME: ${MONGO_ROOT_USERNAME:?set MONGO_ROOT_USERNAME in .env}
+      MONGO_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:?set MONGO_ROOT_PASSWORD in .env}
+      MONGO_DATABASE: ${MONGO_DATABASE:-iip}
+      MONGO_HOST: mongo
+    volumes:
+      - ./infra/compose/mongo/init-collections.js:/init/init-collections.js:ro
+    mem_limit: 384m
+    restart: "no"
 
   # ------------------------------------------------------------------ Redis
   # Derived, rebuildable live state (latest reading, status, counters).

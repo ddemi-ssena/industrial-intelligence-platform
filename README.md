@@ -44,7 +44,9 @@ uv run python scripts/measure_identity.py  # regenerates docs/reports/event-iden
 cp .env.example .env        # local-only config; never committed
 docker compose --profile core up -d
 docker compose --profile core ps      # kafka, mongo, redis should be "healthy"
-                                      # (kafka-init exits 0 after creating the topics)
+                                      # (kafka-init and mongo-init exit 0 after creating the
+                                      #  topics and the MongoDB collections)
+docker compose --profile core up -d mongo-init   # re-apply collections, validators, indexes
 
 # Replay the dataset into Kafka (needs the core profile and the Parquet)
 uv run iip-producer --speed max --limit 1000   # fast smoke run
@@ -82,7 +84,7 @@ docker compose --profile core down
 | `infra/compose/` | Container init scripts (topics, collections, indexes) |
 | `scripts/` | One-off CLIs, e.g. `download_dataset.py` |
 | `data/`, `warehouse/` | Local data, not committed. Only `data/reference/` is versioned. |
-| `docs/` | ADRs, concept guides, [event schema](docs/event-schema.md), [reports](docs/reports/README.md) |
+| `docs/` | ADRs, concept guides, [event schema](docs/event-schema.md), [MongoDB collections](docs/mongodb.md), [reports](docs/reports/README.md) |
 
 ## Milestones
 

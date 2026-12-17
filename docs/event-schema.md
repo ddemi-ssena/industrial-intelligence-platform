@@ -181,7 +181,8 @@ No wall-clock fields: reprocessing the same message produces the same bytes.
 ## data_quality_logs (MongoDB)
 
 The processor also consumes `sensor.dlq` and stores one document per distinct DLQ record, from
-either stage, in the `data_quality_logs` collection of `MONGO_DATABASE`:
+either stage, in the `data_quality_logs` collection of `MONGO_DATABASE` (validator and indexes:
+[docs/mongodb.md](mongodb.md)):
 
 | field | meaning |
 |---|---|
