@@ -89,6 +89,21 @@ def _fmt(ts: datetime, separator: str, suffix: str) -> str:
     )
 
 
+def parse_source_timestamp(text: str) -> datetime | None:
+    """A UTC datetime for a canonical `YYYY-MM-DD HH:MM:SS` literal, else `None`."""
+    return _parse(text, _SOURCE_TS, _SOURCE_FORMAT)
+
+
+def parse_wire_timestamp(text: str) -> datetime | None:
+    """A UTC datetime for a canonical `YYYY-MM-DDTHH:MM:SSZ` string, else `None`."""
+    return _parse(text, _WIRE_TS, _WIRE_FORMAT)
+
+
+def is_event_id(text: str) -> bool:
+    """Whether `text` is well-formed: `mp3-` + 32 lowercase hex characters."""
+    return _EVENT_ID.fullmatch(text) is not None
+
+
 def source_literal(ts: datetime) -> str:
     """The source CSV form of a timestamp, `YYYY-MM-DD HH:MM:SS`."""
     return _fmt(ts, " ", "")

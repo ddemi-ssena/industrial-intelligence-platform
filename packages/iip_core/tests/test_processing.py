@@ -1,0 +1,286 @@
+import base64
+import hashlib
+import json
+from datetime import UTC, datetime
+from typing import Any
+
+import pytest
+from iip_core import events as ev
+from iip_core import processing as pr
+
+FIRST_ROW = "2020-02-01 00:00:00"
+FIRST_ID = "mp3-81c3a74e278a3c000a0e70a7bb43b35d"
+MACHINE = ev.DEFAULT_MACHINE_ID
+KEY = MACHINE.encode()
+# The first row of the pinned file, exactly as documented in docs/event-schema.md.
+FIRST_VALUES: dict[str, object] = {
+    "TP2": -0.0120000000000004,
+    "TP3": 9.358,
+    "H1": 9.34,
+    "DV_pressure": -0.0240000000000009,
+    "Reservoirs": 9.358,
+    "Oil_temperature": 53.60000000000001,
+    "Motor_current": 0.04,
+    "COMP": 1.0,
+    "DV_eletric": 0.0,
+    "Towers": 1.0,
+    "MPG": 1.0,
+    "LPS": 0.0,
+    "Pressure_switch": 1.0,
+    "Oil_level": 1.0,
+    "Caudal_impulses": 1.0,
+}
+GOLDEN_PROCESSED = (
+    '{"event_id":"mp3-81c3a74e278a3c000a0e70a7bb43b35d","machine_id":"METROPT_COMPRESSOR_01",'
+    '"timestamp":"2020-02-01T00:00:00Z","sensor_data":{"TP2":-0.0120000000000004,"TP3":9.358,'
+    '"H1":9.34,"DV_pressure":-0.0240000000000009,"Reservoirs":9.358,'
+    '"Oil_temperature":53.60000000000001,"Motor_current":0.04,"COMP":1,"DV_eletric":0,'
+    '"Towers":1,"MPG":1,"LPS":0,"Pressure_switch":1,"Oil_level":1,"Caudal_impulses":1},'
+    '"source":"metropt3","event_type":"SENSOR_READING","processing_version":"1"}'
+)
+
+
+def _raw(**sensor_overrides: object) -> bytes:
+    values = {**FIRST_VALUES, **sensor_overrides}
+    return ev.encode_event(ev.build_event(FIRST_ROW, values))
+
+
+def _bad(**sensor_overrides: object) -> bytes:
+    payload = json.loads(_raw())
+    payload["sensor_data"].update(sensor_overrides)
+    return json.dumps(payload, separators=(",", ":")).encode()
+
+
+def _codes(outcome: pr.RawOutcome) -> list[tuple[str, str]]:
+    assert outcome.processed is None
+    return [(i.field, i.code) for i in outcome.issues]
+
+
+# ------------------------------------------------------------------ processed form
+
+
+def test_first_row_processes_to_the_golden_bytes() -> None:
+    outcome = pr.process_raw(KEY, _raw())
+    assert outcome.issues == ()
+    assert outcome.processed == GOLDEN_PROCESSED.encode()
+    assert (outcome.event_id, outcome.machine_id) == (FIRST_ID, MACHINE)
+    assert outcome.timestamp == datetime(2020, 2, 1, tzinfo=UTC)
+
+
+def test_processing_is_deterministic_and_keeps_analog_values() -> None:
+    first = pr.process_raw(KEY, _raw())
+    assert pr.process_raw(KEY, _raw()) == first
+    assert first.processed is not None
+    data = json.loads(first.processed)["sensor_data"]
+    assert all(data[n] == FIRST_VALUES[n] for n in ev.ANALOG_SENSORS)
+    assert all(type(data[n]) is int for n in ev.DIGITAL_SENSORS)
+
+
+# ------------------------------------------------------------------ rejections
+
+
+@pytest.mark.parametrize("value", [None, b"", b"not json", b"\xff\xfe", b"[" * 100_000])
+def test_unparseable_values_are_invalid_json(value: bytes | None) -> None:
+    outcome = pr.process_raw(KEY, value)
+    assert _codes(outcome) == [("", "invalid_json")]
+    assert (outcome.event_id, outcome.machine_id, outcome.timestamp) == (None, None, None)
+
+
+def test_validation_issues_pass_through_with_parsed_context() -> None:
+    outcome = pr.process_raw(KEY, _bad(LPS=0.5))
+    assert _codes(outcome) == [("sensor_data.LPS", "invalid_digital_value")]
+    assert (outcome.event_id, outcome.machine_id) == (FIRST_ID, MACHINE)
+    assert outcome.timestamp == datetime(2020, 2, 1, tzinfo=UTC)
+
+
+def test_malformed_context_fields_are_not_carried() -> None:
+    payload = json.loads(_raw())
+    payload.update(event_id="nope", machine_id="  ", timestamp="2020-02-30T00:00:00Z")
+    outcome = pr.process_raw(KEY, json.dumps(payload).encode())
+    assert (outcome.event_id, outcome.machine_id, outcome.timestamp) == (None, None, None)
+    assert ("key", "key_mismatch") not in _codes(outcome)
+
+
+@pytest.mark.parametrize("key", [None, b"OTHER", b"\xff"])
+def test_key_must_equal_machine_id(key: bytes | None) -> None:
+    assert _codes(pr.process_raw(key, _raw())) == [("key", "key_mismatch")]
+
+
+def test_key_issue_comes_after_field_issues() -> None:
+    payload = json.loads(_bad(LPS=0.5))
+    payload["extra"] = 1
+    codes = _codes(pr.process_raw(b"OTHER", json.dumps(payload).encode()))
+    assert codes == [
+        ("sensor_data.LPS", "invalid_digital_value"),
+        ("extra", "unexpected_field"),
+        ("key", "key_mismatch"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("name", "low", "high"),
+    [
+        ("TP2", -1.0, 20.0),
+        ("Reservoirs", -1.0, 20.0),
+        ("Oil_temperature", -40.0, 150.0),
+        ("Motor_current", -1.0, 50.0),
+    ],
+)
+def test_bounds_are_inclusive(name: str, low: float, high: float) -> None:
+    assert pr.process_raw(KEY, _raw(**{name: low})).processed is not None
+    assert pr.process_raw(KEY, _raw(**{name: high})).processed is not None
+    above = _codes(pr.process_raw(KEY, _raw(**{name: high + 0.001})))
+    below = _codes(pr.process_raw(KEY, _raw(**{name: low - 0.001})))
+    assert above == below == [(f"sensor_data.{name}", "out_of_range")]
+
+
+def test_every_analog_sensor_has_bounds() -> None:
+    assert tuple(pr.ANALOG_BOUNDS) == ev.ANALOG_SENSORS
+
+
+def test_range_issues_are_in_sensor_order_before_the_key() -> None:
+    outcome = pr.process_raw(None, _raw(Motor_current=99.0, TP2=-5.0))
+    assert _codes(outcome) == [
+        ("sensor_data.TP2", "out_of_range"),
+        ("sensor_data.Motor_current", "out_of_range"),
+        ("key", "key_mismatch"),
+    ]
+    assert outcome.event_id == FIRST_ID
+
+
+# ------------------------------------------------------------------ processor DLQ record
+
+
+def test_processor_dlq_record_shape_and_determinism() -> None:
+    value = _bad(LPS=0.5)
+    outcome = pr.process_raw(KEY, value)
+    record = pr.processor_dlq_record(outcome, "sensor.raw", 2, 41, KEY, value)
+    assert record == pr.processor_dlq_record(outcome, "sensor.raw", 2, 41, KEY, value)
+    parsed = json.loads(record)
+    assert list(parsed) == [
+        "stage",
+        "issues",
+        "event_id",
+        "machine_id",
+        "timestamp",
+        "source_topic",
+        "source_partition",
+        "source_offset",
+        "key",
+        "original_text",
+    ]
+    assert parsed["stage"] == "processor"
+    assert parsed["issues"] == [{"field": "sensor_data.LPS", "code": "invalid_digital_value"}]
+    assert (parsed["event_id"], parsed["machine_id"]) == (FIRST_ID, MACHINE)
+    assert parsed["timestamp"] == "2020-02-01T00:00:00Z"
+    assert (parsed["source_partition"], parsed["source_offset"]) == (2, 41)
+    assert parsed["key"] == MACHINE and parsed["original_text"] == value.decode()
+    assert pr.dlq_key(outcome, b"ignored") == KEY
+
+
+def test_non_utf8_message_is_kept_as_base64() -> None:
+    value, key = b"\xff\x00bad", b"\xfe"
+    outcome = pr.process_raw(key, value)
+    parsed = json.loads(pr.processor_dlq_record(outcome, "sensor.raw", 0, 7, key, value))
+    assert parsed["key"] is None and "original_text" not in parsed
+    assert base64.b64decode(parsed["original_base64"]) == value
+    assert (parsed["event_id"], parsed["machine_id"], parsed["timestamp"]) == (None, None, None)
+    assert pr.dlq_key(outcome, key) == key
+
+
+def test_none_value_is_recorded_as_empty_text() -> None:
+    outcome = pr.process_raw(None, None)
+    parsed = json.loads(pr.processor_dlq_record(outcome, "sensor.raw", 0, 0, None, None))
+    assert parsed["original_text"] == "" and parsed["key"] is None
+    assert pr.dlq_key(outcome, None) is None
+
+
+# ------------------------------------------------------------------ data-quality entries
+
+
+def _id(value: bytes) -> str:
+    return "dq-" + hashlib.sha256(value).hexdigest()[:32]
+
+
+def _producer_record(**overrides: Any) -> bytes:
+    record: dict[str, Any] = {
+        "stage": "producer",
+        "issues": [{"field": "sensor_data.LPS", "code": "invalid_digital_value"}],
+        "machine_id": MACHINE,
+        "source_row": 0,
+        "source_timestamp": FIRST_ROW,
+        "original": {**FIRST_VALUES, "LPS": 0.5},
+    }
+    record.update(overrides)
+    return json.dumps(record, separators=(",", ":")).encode()
+
+
+def test_producer_record_derives_event_id_and_timestamp() -> None:
+    value = _producer_record()
+    entry = pr.dq_entry(value)
+    assert entry.id == _id(value)
+    assert (entry.stage, entry.reason) == ("producer", "invalid_digital_value")
+    assert entry.issues == (ev.ValidationIssue("sensor_data.LPS", "invalid_digital_value"),)
+    assert (entry.event_id, entry.machine_id) == (FIRST_ID, MACHINE)
+    assert entry.timestamp == datetime(2020, 2, 1, tzinfo=UTC)
+    assert entry.record == json.loads(value) and entry.record_text is None
+
+
+def test_producer_record_with_a_bad_timestamp_has_no_event_id() -> None:
+    entry = pr.dq_entry(
+        _producer_record(
+            source_timestamp="garbage",
+            issues=[
+                {"field": "timestamp", "code": "invalid_timestamp"},
+                {"field": "sensor_data.TP2", "code": "missing_sensor"},
+            ],
+        )
+    )
+    assert entry.stage == "producer"
+    assert entry.reason == "invalid_timestamp,missing_sensor"
+    assert (entry.event_id, entry.timestamp, entry.machine_id) == (None, None, MACHINE)
+
+
+def test_processor_record_round_trips() -> None:
+    raw = _raw(Motor_current=99.0)
+    value = pr.processor_dlq_record(pr.process_raw(KEY, raw), "sensor.raw", 1, 5, KEY, raw)
+    entry = pr.dq_entry(value)
+    assert (entry.stage, entry.reason) == ("processor", "out_of_range")
+    assert (entry.event_id, entry.machine_id) == (FIRST_ID, MACHINE)
+    assert entry.timestamp == datetime(2020, 2, 1, tzinfo=UTC)
+    assert entry.id == _id(value)
+
+
+def test_processor_record_with_null_context() -> None:
+    value = pr.processor_dlq_record(pr.process_raw(None, b"x"), "sensor.raw", 0, 0, None, b"x")
+    entry = pr.dq_entry(value)
+    assert (entry.stage, entry.reason) == ("processor", "invalid_json")
+    assert (entry.event_id, entry.machine_id, entry.timestamp) == (None, None, None)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        None,
+        b"",
+        b"not json",
+        b"\xff",
+        b"[1,2]",
+        b'{"stage":"other","issues":[]}',
+        b'{"stage":"producer","issues":"x"}',
+        b'{"stage":"producer","issues":[{"field":"a"}]}',
+        b'{"stage":"producer","issues":[],"original":{"$where":1}}',
+        b'{"stage":"processor","issues":[],"a.b":1}',
+    ],
+)
+def test_anything_else_is_unknown_and_kept_as_text(value: bytes | None) -> None:
+    entry = pr.dq_entry(value)
+    assert (entry.stage, entry.reason) == ("unknown", "unparseable_dlq_record")
+    assert entry.issues == () and entry.record is None
+    assert entry.record_text == (value or b"").decode("utf-8", "replace")
+    assert entry.id == _id(value or b"")
+
+
+def test_same_record_gives_the_same_entry_id() -> None:
+    assert pr.dq_entry(_producer_record()).id == pr.dq_entry(_producer_record()).id
+    assert pr.dq_entry(_producer_record()).id != pr.dq_entry(_producer_record(source_row=1)).id

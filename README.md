@@ -50,6 +50,9 @@ docker compose --profile core ps      # kafka, mongo, redis should be "healthy"
 uv run iip-producer --speed max --limit 1000   # fast smoke run
 uv run iip-producer --speed 60                 # one source minute per second
 uv run iip-producer --help                     # --interval, --start/--end, --limit
+
+# Validate sensor.raw into sensor.processed / sensor.dlq and log rejects in MongoDB
+uv run --env-file .env iip-processor           # Ctrl+C stops after the current batch
 docker compose --profile core down
 ```
 

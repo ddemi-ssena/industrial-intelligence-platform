@@ -97,6 +97,9 @@ Run Python commands from the repo root and frontend commands from `frontend/`.
 - Replay the dataset into Kafka: `uv run iip-producer --speed max --limit 1000`
   (`--speed N|max`, `--interval S`, `--start/--end`, `--limit`; see `--help`;
   needs the core profile and the Parquet)
+- Run the processor: `uv run --env-file .env iip-processor` (consumes `sensor.raw`
+  and `sensor.dlq`; writes `sensor.processed`, `sensor.dlq` and MongoDB
+  `data_quality_logs`; needs the core profile and `.env`)
 - Stop: `docker compose --profile core down`
 - Validate compose file: `docker compose config -q`
 

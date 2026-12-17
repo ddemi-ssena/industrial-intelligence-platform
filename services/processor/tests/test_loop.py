@@ -1,0 +1,309 @@
+import json
+import logging
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+
+import pytest
+from iip_core import events as ev
+from iip_core.processing import process_raw
+from iip_processor import loop as lp
+
+MACHINE = ev.DEFAULT_MACHINE_ID
+KEY = MACHINE.encode()
+
+
+def _values(**overrides: object) -> dict[str, object]:
+    values: dict[str, object] = dict.fromkeys(ev.ANALOG_SENSORS, 1.5)
+    values.update(dict.fromkeys(ev.DIGITAL_SENSORS, 1.0))
+    values.update(overrides)
+    return values
+
+
+def _valid(second: int = 0) -> bytes:
+    return ev.encode_event(ev.build_event(f"2020-02-01 00:00:{second:02d}", _values()))
+
+
+def _raw(
+    offset: int, value: bytes | None, key: bytes | None = KEY, partition: int = 0
+) -> lp.Inbound:
+    return lp.Inbound(lp.TOPIC_RAW, partition, offset, key, value)
+
+
+def _dlq(offset: int, value: bytes) -> lp.Inbound:
+    return lp.Inbound(lp.TOPIC_DLQ, 0, offset, None, value)
+
+
+PRODUCER_RECORD = json.dumps(
+    {
+        "stage": "producer",
+        "issues": [{"field": "sensor_data.LPS", "code": "invalid_digital_value"}],
+        "machine_id": MACHINE,
+        "source_row": 3,
+        "source_timestamp": "2020-02-01 00:00:30",
+        "original": _values(LPS=0.5),
+    }
+).encode()
+
+
+@dataclass
+class Harness:
+    """Fake clock, stop signal, source, sink and store sharing one event log."""
+
+    batches: list[list[lp.Inbound]]
+    now: float = 0.0
+    stopped: bool = False
+    stop_at: float | None = None
+    events: list[str] = field(default_factory=list)
+    sent: list[tuple[str, bytes | None, bytes]] = field(default_factory=list)
+    commits: list[lp.Offsets] = field(default_factory=list)
+    writes: list[list[lp.DqWrite]] = field(default_factory=list)
+    delivery_errors: list[dict[int, str | None]] = field(default_factory=list)  # per attempt
+    store_failures: int = 0
+    store_fatal: bool = False
+    commit_failures: int = 0
+    commit_result: bool = True
+    refuse_send: bool = False
+    _attempt: int = 0
+    _queued: list[tuple[int, lp.DeliveryCallback]] = field(default_factory=list)
+
+    # clock and stop
+    def clock(self) -> float:
+        return self.now
+
+    def is_set(self) -> bool:
+        if self.stop_at is not None and self.now >= self.stop_at:
+            self.stopped = True
+        return self.stopped
+
+    def wait(self, timeout: float) -> bool:
+        self.now += timeout
+        return self.is_set()
+
+    # source
+    def fetch(self, max_messages: int, timeout: float) -> list[lp.Inbound]:
+        assert max_messages == lp.BATCH_SIZE
+        if not self.batches:
+            self.now += timeout
+            self.stopped = True
+            return []
+        return self.batches.pop(0)
+
+    def commit(self, offsets: lp.Offsets) -> bool:
+        if self.commit_failures:
+            self.commit_failures -= 1
+            raise lp.TransientError("coordinator unavailable")
+        self.events.append("commit")
+        self.commits.append(dict(offsets))
+        return self.commit_result
+
+    # sink
+    def send(
+        self, topic: str, key: bytes | None, value: bytes, on_done: lp.DeliveryCallback
+    ) -> bool:
+        if self.refuse_send:
+            return False
+        self._queued.append((len(self._queued), on_done))
+        self.sent.append((topic, key, value))
+        self.events.append(f"send:{topic}")
+        return True
+
+    def flush(self, timeout: float) -> int:
+        plan = (
+            self.delivery_errors[self._attempt] if self._attempt < len(self.delivery_errors) else {}
+        )
+        self._attempt += 1
+        for index, callback in self._queued:
+            if plan.get(index, "") != "silent":
+                callback(plan.get(index))
+        self._queued.clear()
+        self.events.append("flush")
+        return 0
+
+    # store
+    def write(self, writes: Sequence[lp.DqWrite]) -> None:
+        if self.store_fatal:
+            raise lp.FatalError("auth failed")
+        if self.store_failures:
+            self.store_failures -= 1
+            self.now += 0.1
+            raise lp.TransientError("connection refused")
+        self.events.append("store")
+        self.writes.append(list(writes))
+
+    def run(self) -> lp.RunResult:
+        return lp.Processor(self, self, self, self, self.clock).run()
+
+
+def test_routes_raw_and_mirrors_dlq_then_commits() -> None:
+    bad = b"not json"
+    h = Harness([[_raw(0, _valid(0)), _raw(1, bad, key=None), _dlq(7, PRODUCER_RECORD)]])
+    result = h.run()
+
+    assert result.exit_code == 0
+    assert [(t, k) for t, k, _ in h.sent] == [(lp.TOPIC_PROCESSED, KEY), (lp.TOPIC_DLQ, None)]
+    assert h.sent[0][2] == process_raw(KEY, _valid(0)).processed
+    assert json.loads(h.sent[1][2])["issues"] == [{"field": "", "code": "invalid_json"}]
+    [[write]] = h.writes
+    assert (write.entry.stage, write.partition, write.offset) == ("producer", 0, 7)
+    assert h.commits == [{(lp.TOPIC_RAW, 0): 2, (lp.TOPIC_DLQ, 0): 8}]
+    assert h.events == ["send:sensor.processed", "send:sensor.dlq", "flush", "store", "commit"]
+    assert (result.stats.consumed, result.stats.processed, result.stats.rejected) == (3, 1, 1)
+    assert result.stats.dq_logged == 1
+
+
+def test_dlq_messages_never_produce_output() -> None:
+    h = Harness([[_dlq(0, PRODUCER_RECORD), _dlq(1, b"garbage")]])
+    assert h.run().exit_code == 0
+    assert h.sent == []
+    assert [w.entry.stage for w in h.writes[0]] == ["producer", "unknown"]
+    assert h.commits == [{(lp.TOPIC_DLQ, 0): 2}]
+
+
+def test_commit_offset_is_per_partition_maximum() -> None:
+    h = Harness([[_raw(5, _valid(0), partition=1), _raw(3, _valid(1), partition=2)]])
+    h.run()
+    assert h.commits == [{(lp.TOPIC_RAW, 1): 6, (lp.TOPIC_RAW, 2): 4}]
+
+
+def test_failed_delivery_is_retried_before_commit() -> None:
+    h = Harness([[_raw(0, _valid(0)), _raw(1, _valid(1))]])
+    h.delivery_errors = [{1: "Local: Message timed out"}]
+    result = h.run()
+
+    assert result.exit_code == 0
+    assert h.events == [
+        "send:sensor.processed",
+        "send:sensor.processed",
+        "flush",
+        "send:sensor.processed",
+        "flush",
+        "commit",
+    ]
+    assert h.sent[2] == h.sent[1]  # only the failed message is resent
+    assert result.stats.retries == 1
+    assert h.now >= lp.BACKOFF_START_S
+
+
+def test_unreported_delivery_counts_as_unconfirmed() -> None:
+    h = Harness([[_raw(0, _valid(0))]])
+    h.delivery_errors = [{0: "silent"}]
+    h.run()
+    assert h.events.count("send:sensor.processed") == 2
+    assert h.events[-1] == "commit"
+
+
+def test_store_failure_is_retried_with_backoff_before_commit() -> None:
+    h = Harness([[_dlq(0, PRODUCER_RECORD)]])
+    h.store_failures = 2
+    result = h.run()
+
+    assert result.exit_code == 0
+    assert h.events == ["store", "commit"]
+    assert result.stats.retries == 2
+    assert h.now >= lp.BACKOFF_START_S * 3  # 0.5 s, then 1.0 s
+
+
+def test_backoff_doubles_up_to_the_cap() -> None:
+    h = Harness([[_dlq(0, PRODUCER_RECORD)]])
+    h.store_failures = 10
+    h.run()
+    waited = h.now - 10 * 0.1 - lp.POLL_TIMEOUT_S
+    assert waited == pytest.approx(0.5 + 1 + 2 + 4 + 8 + 16 + 30 + 30 + 30 + 30)
+
+
+def test_stop_during_backoff_exits_2_without_commit() -> None:
+    h = Harness([[_dlq(0, PRODUCER_RECORD)], [_raw(0, _valid(0))]])
+    h.store_failures = 1000
+    h.stop_at = 5.0
+    result = h.run()
+
+    assert result.exit_code == 2 and result.unconfirmed
+    assert h.commits == [] and h.sent == []
+    assert h.now < 5.0 + lp.WAIT_SLICE_S + 0.2
+
+
+def test_stop_while_send_queue_is_full_exits_2_without_commit() -> None:
+    h = Harness([[_raw(0, _valid(0))]])
+    h.refuse_send = True
+    assert h.run().exit_code == 2
+    assert h.commits == []
+
+
+def test_stop_during_a_batch_finishes_and_commits_it() -> None:
+    h = Harness([[_raw(0, _valid(0))], [_raw(1, _valid(1))]])
+    original = h.fetch
+
+    def fetch_then_stop(max_messages: int, timeout: float) -> list[lp.Inbound]:
+        batch = original(max_messages, timeout)
+        h.stopped = True  # e.g. Ctrl+C arrives while this batch is in flight
+        return batch
+
+    h.fetch = fetch_then_stop  # type: ignore[method-assign]
+    result = h.run()
+    assert result.exit_code == 0
+    assert h.commits == [{(lp.TOPIC_RAW, 0): 1}]  # the second batch is never fetched
+
+
+def test_stop_before_any_fetch_exits_cleanly() -> None:
+    h = Harness([[_raw(0, _valid(0))]])
+    h.stop_at = 0.0
+    assert h.run().exit_code == 0
+    assert h.commits == [] and h.sent == []
+
+
+def test_transient_commit_failure_is_retried() -> None:
+    h = Harness([[_raw(0, _valid(0))]])
+    h.commit_failures = 1
+    result = h.run()
+    assert h.commits == [{(lp.TOPIC_RAW, 0): 1}]
+    assert result.stats.retries == 1
+
+
+def test_offsets_lost_to_a_rebalance_are_logged_and_processing_continues(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    h = Harness([[_raw(0, _valid(0))], [_raw(1, _valid(1))]])
+    h.commit_result = False
+    with caplog.at_level(logging.WARNING):
+        assert h.run().exit_code == 0
+    assert len(h.commits) == 2
+    assert "redelivered" in caplog.text
+
+
+def test_fatal_store_error_propagates() -> None:
+    h = Harness([[_dlq(0, PRODUCER_RECORD)]])
+    h.store_fatal = True
+    with pytest.raises(lp.FatalError):
+        h.run()
+    assert h.commits == []
+
+
+def test_unexpected_topic_is_skipped_but_committed() -> None:
+    h = Harness([[lp.Inbound("other", 0, 4, None, b"x")]])
+    assert h.run().exit_code == 0
+    assert h.sent == [] and h.commits == [{("other", 0): 5}]
+
+
+def test_rejections_log_codes_not_values(caplog: pytest.LogCaptureFixture) -> None:
+    secret = b'{"leak": "SECRET-VALUE"}'
+    h = Harness([[_raw(9, secret)]])
+    with caplog.at_level(logging.WARNING):
+        h.run()
+    assert "sensor.raw[0]@9" in caplog.text and "SECRET-VALUE" not in caplog.text
+
+
+def test_progress_is_logged_every_interval(caplog: pytest.LogCaptureFixture) -> None:
+    batches = [[_raw(i, _valid(i % 60))] for i in range(3)]
+    h = Harness(batches)
+
+    original = h.fetch
+
+    def slow_fetch(max_messages: int, timeout: float) -> list[lp.Inbound]:
+        h.now += 6.0
+        return original(max_messages, timeout)
+
+    h.fetch = slow_fetch  # type: ignore[method-assign]
+    with caplog.at_level(logging.INFO):
+        h.run()
+    progress = [r.getMessage() for r in caplog.records if r.getMessage().startswith("progress")]
+    assert progress and "consumed=2" in progress[0]

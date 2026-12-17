@@ -74,7 +74,8 @@ to put on the DLQ.
 Issues are ordered by field in wire order (sensors in the order listed above, then unexpected
 sensors alphabetically), followed by unexpected top-level fields alphabetically.
 
-Range checks and cleaning are not part of this contract; the processor (feature 6) owns them.
+Range checks and cleaning are not part of this contract; the processor adds them (see
+[Processed event](#processed-event)).
 
 ## Topics
 
@@ -85,7 +86,7 @@ Created by the one-shot `kafka-init` compose service
 | topic | partitions | retention | carries |
 |---|---|---|---|
 | `sensor.raw` | 3 | 7 days | `SensorEvent` wire form, from the producer |
-| `sensor.processed` | 3 | 7 days | cleaned events, for the scorer (later features) |
+| `sensor.processed` | 3 | 7 days | processed events, from the processor, for the scorer (later features) |
 | `sensor.anomalies` | 1 | 7 days | scored anomalies (later features) |
 | `sensor.dlq` | 1 | 7 days | rejected rows and messages with their issue codes |
 
@@ -108,7 +109,7 @@ order:
 
 | field | meaning |
 |---|---|
-| `stage` | `producer`; the processor will add its own value (feature 6) |
+| `stage` | `producer` |
 | `issues` | the validation issues above, in the same order |
 | `machine_id` | machine the row belongs to |
 | `source_row` | the dataset's `index` value |
@@ -116,3 +117,92 @@ order:
 | `original` | the row's sensor values in sensor order; NaN or infinity become `null` |
 
 The record has no wall-clock fields, so the same row always produces the same bytes.
+
+## Processed event
+
+For every `sensor.raw` message that passes, the processor (`uv run --env-file .env
+iip-processor`) publishes the cleaned event to `sensor.processed`. Code:
+`packages/iip_core/src/iip_core/processing.py`. Key: `machine_id`. Value: compact UTF-8 JSON, the
+`SensorEvent` keys in the same order plus `processing_version`:
+
+```json
+{"event_id":"mp3-81c3a74e278a3c000a0e70a7bb43b35d","machine_id":"METROPT_COMPRESSOR_01",
+ "timestamp":"2020-02-01T00:00:00Z","sensor_data":{"TP2":-0.0120000000000004,"TP3":9.358,
+ "H1":9.34,"DV_pressure":-0.0240000000000009,"Reservoirs":9.358,"Oil_temperature":53.60000000000001,
+ "Motor_current":0.04,"COMP":1,"DV_eletric":0,"Towers":1,"MPG":1,"LPS":0,"Pressure_switch":1,
+ "Oil_level":1,"Caudal_impulses":1},"source":"metropt3","event_type":"SENSOR_READING",
+ "processing_version":"1"}
+```
+
+- Analog values are passed through unchanged; digital values become the integers `0` and `1`.
+- The same input always produces the same bytes, so a redelivered message yields an identical copy.
+- On top of the validation above, the processor applies two more checks:
+
+| code | field | meaning |
+|---|---|---|
+| `out_of_range` | `sensor_data.<name>` | analog value outside its physical bounds (below) |
+| `key_mismatch` | `key` | the Kafka key is missing or differs from `machine_id` |
+
+Bounds are inclusive and reject only physically impossible values; every reading in the pinned
+file is inside them, and slightly negative pressures (a near-zero sensor offset) are kept.
+
+| sensors | bounds |
+|---|---|
+| `TP2`, `TP3`, `H1`, `DV_pressure`, `Reservoirs` | -1 to 20 bar |
+| `Oil_temperature` | -40 to 150 °C |
+| `Motor_current` | -1 to 50 A |
+
+Range checks run only on an otherwise valid event. `key_mismatch` is checked whenever the payload
+has a usable `machine_id` and comes after all field issues.
+
+## Processor-stage DLQ record
+
+A rejected `sensor.raw` message goes to `sensor.dlq` as this record. Key: the parsed
+`machine_id`, else the original key, else none. Value: compact UTF-8 JSON, keys in this order:
+
+```json
+{"stage":"processor","issues":[{"field":"sensor_data.TP2","code":"out_of_range"}],
+ "event_id":"mp3-81c3a74e278a3c000a0e70a7bb43b35d","machine_id":"METROPT_COMPRESSOR_01",
+ "timestamp":"2020-02-01T00:00:00Z","source_topic":"sensor.raw","source_partition":1,
+ "source_offset":42,"key":"METROPT_COMPRESSOR_01","original_text":"{...}"}
+```
+
+| field | meaning |
+|---|---|
+| `stage` | `processor` |
+| `issues` | the issues, in the order above |
+| `event_id`, `machine_id`, `timestamp` | the message's own values when well-formed, else `null` |
+| `source_topic`, `source_partition`, `source_offset` | where the rejected message was read |
+| `key` | the original key as text, or `null` when absent or not UTF-8 |
+| `original_text` / `original_base64` | the original value: text when it is UTF-8, else base64 (exactly one is present) |
+
+No wall-clock fields: reprocessing the same message produces the same bytes.
+
+## data_quality_logs (MongoDB)
+
+The processor also consumes `sensor.dlq` and stores one document per distinct DLQ record, from
+either stage, in the `data_quality_logs` collection of `MONGO_DATABASE`:
+
+| field | meaning |
+|---|---|
+| `_id` | `"dq-"` + the first 32 hex characters of SHA-256 over the DLQ value bytes |
+| `stage` | `producer`, `processor`, or `unknown` for a record of neither shape |
+| `reason` | the issue codes joined with `,`; `unparseable_dlq_record` for `unknown` |
+| `issues` | the issue list (`[]` for `unknown`) |
+| `event_id` | processor records: their `event_id`; producer records: derived from `machine_id` and `source_timestamp` (ADR-0004); `null` when not well-formed |
+| `machine_id` | the machine, or `null` |
+| `timestamp` | the reading's time as a UTC date, or `null` |
+| `dlq` | `{partition, offset}` of the DLQ message the document came from |
+| `record` / `record_text` | the parsed DLQ record, or its text when it cannot be stored as a document (exactly one is present) |
+| `logged_at` | when the document was first written (UTC) |
+
+Writes are upserts with `$setOnInsert`, so a redelivered DLQ message neither duplicates nor
+changes its document. Indexes and schema validation arrive with the MongoDB collections
+(feature 7).
+
+## Processor delivery guarantee
+
+At-least-once. The processor commits a batch's offsets only after every output message is
+acknowledged by Kafka and every `data_quality_logs` write is confirmed by MongoDB, retrying
+connection failures with backoff (0.5 s doubling to 30 s). A crash or a retry can therefore
+publish an output twice; copies are identical and are deduplicated downstream by `event_id`.
