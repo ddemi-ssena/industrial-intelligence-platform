@@ -1,10 +1,12 @@
 """Live checks of `MongoReadings` against a real MongoDB, in a throwaway database.
 
 Skipped unless MongoDB credentials are in the environment; run them with
-`uv run --env-file .env pytest services/processor` while the core profile is up. Each test gets
-an `iip_test_<hex>` database whose `ingest_ledger` validator and `sensor_readings` time series
-options are copied from the live database that `mongo-init` created, and which is dropped
-afterwards. The live database itself is only read.
+`uv run --env-file .env pytest services/processor` while the core profile is up. Each test
+gets an `iip_test_<hex>` database whose `ingest_ledger` validator and `sensor_readings` time
+series options are copied from the live database that `mongo-init` created, and which is
+dropped afterwards. The live database itself is only read. The reconciliation section seeds one
+identical group with a same-token tie plus higher-token copies, one conflict group, one clean
+event and one DONE ledger entry without any copy.
 """
 
 import os
@@ -16,8 +18,10 @@ from typing import Any
 import pytest
 from iip_core import events as ev
 from iip_core.processing import reading_document
+from iip_processor import cli_reconcile
 from iip_processor import loop as lp
 from iip_processor import mongo_store as ms
+from iip_processor import reconcile as rc
 from iip_processor.persistence import CLAIMED, DONE, PERSISTED, Claim, LedgerStore
 from pymongo import MongoClient
 from pymongo.database import Database
@@ -220,3 +224,120 @@ def test_released_claim_is_claimable_by_another_owner_at_once(db: Database[Doc])
         first: Claim(CLAIMED, B, 2),
         second: Claim(CLAIMED, A, 1),
     }
+
+
+# ------------------------------------------------------------------ reconciliation
+
+
+def _rc_event(second: int) -> ev.SensorEvent:
+    values: dict[str, object] = dict.fromkeys(ev.ANALOG_SENSORS, 3.25)
+    values.update(dict.fromkeys(ev.DIGITAL_SENSORS, 0.0))
+    return ev.build_event(f"2020-05-01 00:00:{second:02d}", values)
+
+
+DUP, CONFLICTED, CLEAN, LOST = _rc_event(0), _rc_event(10), _rc_event(20), _rc_event(30)
+
+
+def _seed(db: Database[Doc]) -> None:
+    docs = [reading_document(DUP, t) for t in (2, 1, 2, 1)]  # tie on token 1, two token 2
+    docs += [reading_document(CONFLICTED, 1), {**reading_document(CONFLICTED, 2), "TP2": 9.5}]
+    docs.append(reading_document(CLEAN, 1))
+    db[ms.READINGS].insert_many(docs)
+    lease = datetime(2026, 1, 1, tzinfo=UTC)
+    db[ms.LEDGER].insert_many(
+        [
+            {"_id": e.event_id, "state": "DONE", "owner": "o", "token": 1, "lease_until": lease}
+            for e in (DUP, CLEAN, LOST)
+        ]
+    )
+
+
+def _ids(db: Database[Doc], event: ev.SensorEvent) -> list[tuple[Any, int]]:
+    return sorted(
+        (d["_id"], d["token"]) for d in db[ms.READINGS].find({"event_id": event.event_id})
+    )
+
+
+def test_detection_classifies_groups_and_finds_done_without_copy(db: Database[Doc]) -> None:
+    _seed(db)
+    readings = db[ms.READINGS]
+
+    assert rc.totals(readings) == rc.Totals(readings=7, distinct_event_ids=3)
+    groups = rc.find_groups(readings)
+    assert [(g.event_id, g.kind, g.tokens) for g in groups] == sorted(
+        [(DUP.event_id, rc.IDENTICAL, [1, 1, 2, 2]), (CONFLICTED.event_id, rc.CONFLICT, [1, 2])]
+    )
+    assert rc.done_without_copy(db[ms.LEDGER], readings) == 1
+    assert readings.count_documents({}) == 7  # detection wrote nothing
+
+
+def test_repair_keeps_only_the_canonical_copy_including_a_same_token_tie(
+    db: Database[Doc],
+) -> None:
+    _seed(db)
+    readings = db[ms.READINGS]
+    before = _ids(db, DUP)
+    canonical_id = min(i for i, token in before if token == 1)
+
+    result = rc.repair(readings, rc.find_groups(readings))
+
+    # 2 by {event_id, token: 2}, 1 by {event_id, token: 1, _id}: `_id` deletes work on 8.0.40
+    assert result == rc.RepairResult(deleted=3, verified_groups=1)
+    assert _ids(db, DUP) == [(canonical_id, 1)]
+    assert len(_ids(db, CONFLICTED)) == 2 and len(_ids(db, CLEAN)) == 1
+
+    again = rc.find_groups(readings)
+    assert [g.kind for g in again] == [rc.CONFLICT]
+    assert rc.repair(readings, again) == rc.RepairResult()
+
+
+@pytest.mark.parametrize("late_token", [7, 2])  # a new token, and one already planned (F-06)
+def test_a_copy_arriving_after_the_plan_is_kept(db: Database[Doc], late_token: int) -> None:
+    _seed(db)
+    readings = db[ms.READINGS]
+    groups = rc.find_groups(readings)
+    readings.insert_one(reading_document(DUP, late_token))  # a late write lands mid-run
+
+    result = rc.repair(readings, groups)
+
+    assert (result.deleted, result.verified_groups, result.unverified_groups) == (3, 0, 1)
+    assert [t for _, t in _ids(db, DUP)] == [1, late_token]
+
+
+def test_cli_reports_repairs_and_then_reports_clean(
+    db: Database[Doc], caplog: pytest.LogCaptureFixture
+) -> None:
+    _seed(db)
+    db[ms.READINGS].delete_many({"event_id": CONFLICTED.event_id, "TP2": 9.5})  # drop the conflict
+    db[ms.LEDGER].delete_one({"_id": LOST.event_id})
+    env = {**os.environ, "MONGO_DATABASE": db.name}
+
+    with caplog.at_level("INFO"):
+        assert cli_reconcile.main([], env) == 0
+    assert f"database={db.name} readings=6 distinct_event_ids=3 duplicate_groups=1" in caplog.text
+    assert "identical=1 conflict=0 extra_copies=3 done_without_copy=0" in caplog.text
+    assert f"event_id={DUP.event_id} kind=identical tokens=[1, 1, 2, 2]" in caplog.text
+    assert db[ms.READINGS].count_documents({}) == 6  # report mode wrote nothing
+
+    caplog.clear()
+    with caplog.at_level("INFO"):
+        assert cli_reconcile.main(["--repair"], env) == 0
+    assert "repaired_groups=1 deleted=3 verified_groups=1 unverified_groups=0" in caplog.text
+
+    caplog.clear()
+    with caplog.at_level("INFO"):
+        assert cli_reconcile.main([], env) == 0
+    assert "readings=3 distinct_event_ids=3 duplicate_groups=0" in caplog.text
+    assert os.environ["MONGO_ROOT_PASSWORD"] not in caplog.text
+
+
+def test_cli_exits_3_for_conflicts_and_lost_events(
+    db: Database[Doc], caplog: pytest.LogCaptureFixture
+) -> None:
+    _seed(db)
+    env = {**os.environ, "MONGO_DATABASE": db.name}
+    with caplog.at_level("INFO"):
+        assert cli_reconcile.main(["--repair", "--limit-groups", "1"], env) == 3
+    assert "conflict=1" in caplog.text and "done_without_copy=1" in caplog.text
+    assert "repaired_groups=1 deleted=3" in caplog.text
+    assert len(_ids(db, CONFLICTED)) == 2

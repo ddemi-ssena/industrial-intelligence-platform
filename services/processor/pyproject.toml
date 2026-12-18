@@ -19,3 +19,4 @@ iip-core = { workspace = true }
 
 [project.scripts]
 iip-processor = "iip_processor.cli:main"
+iip-reconcile = "iip_processor.cli_reconcile:main"

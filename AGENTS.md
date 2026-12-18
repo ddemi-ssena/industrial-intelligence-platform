@@ -107,6 +107,9 @@ Run Python commands from the repo root and frontend commands from `frontend/`.
   `.env`)
 - MongoDB live adapter tests: `uv run --env-file .env pytest services/processor`
   (throwaway `iip_test_*` databases; skipped without `.env`)
+- Reconcile `sensor_readings`: `uv run --env-file .env iip-reconcile` (read-only report of
+  duplicate copies and DONE entries without a copy; `--repair` deletes non-canonical copies of
+  identical groups; exit 3 means a human must look; see `docs/mongodb.md`)
 - Stop: `docker compose --profile core down`
 - Validate compose file: `docker compose config -q`
 

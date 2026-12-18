@@ -101,6 +101,36 @@ backs off, it releases the claims it took in that call (`lease_until` set just b
 fenced on `{owner, token}`), so two processors that split a batch cannot keep extending each
 other's leases. It does the same with the claims it still holds after losing a fencing check.
 
+## Reconciliation
+
+`uv run --env-file .env iip-reconcile` checks `sensor_readings` against ADR-0002. It is
+read-only unless `--repair` is given.
+
+- **Detection.** It finds duplicate groups: more than one physical copy of an `event_id`. Each
+  group is classified:
+  - `identical`: every field apart from `_id` and `token` is equal;
+  - `conflict`: anything else, which indicates a bug.
+
+  It also counts DONE `ingest_ledger` entries that have no copy at all, which would break the
+  guarantee.
+- **Canonical copy:** the lowest `token`, then the lowest `_id`.
+- **`--repair`.** It touches identical groups only (`--limit-groups N` caps a run). It deletes
+  each non-canonical copy it planned by `{event_id, token, _id}`, one document per delete.
+
+  No filter ever matches the canonical copy, or a copy that arrived after the plan, so every
+  event keeps a copy even while the processor runs. A delete that removes more than planned
+  stops the run.
+- **Verification after repair.** Each group is re-read. A group whose only remaining copy is
+  the canonical one counts as `verified`. One that gained a copy meanwhile counts as
+  `unverified` and is picked up by the next run.
+- **Output.** One `summary: key=value ...` line, then up to 20 example groups.
+
+  | Exit code | Meaning |
+  |---|---|
+  | 0 | Clean |
+  | 1 | Error |
+  | 3 | A conflict group or a DONE entry without a copy needs a human |
+
 ## data_quality_logs (regular collection)
 
 One document per distinct DLQ record. The fields are described in

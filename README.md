@@ -56,6 +56,7 @@ uv run iip-producer --help                     # --interval, --start/--end, --li
 # Validate sensor.raw, store readings in MongoDB (idempotent), publish sensor.processed,
 # route rejects to sensor.dlq and log them in data_quality_logs
 uv run --env-file .env iip-processor           # Ctrl+C stops after the current batch
+uv run --env-file .env iip-reconcile           # duplicate check (read-only; --repair to fix)
 docker compose --profile core down
 ```
 

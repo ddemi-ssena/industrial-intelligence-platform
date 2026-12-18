@@ -74,7 +74,7 @@ Timeout semantics (MongoDB and PyMongo docs, read 2026-12-15):
 - **Canonical copy:** the lowest `token`, tie-broken by the lowest `_id`. This always selects exactly one existing copy, including the lost-acknowledgement case, where the surviving copy carries an older token.
 - dbt staging and the API's raw-reading queries collapse on `event_id`. Long-range trends come from the deduplicated marts.
 - `DONE` implies at least one durable copy.
-- **Reconciliation** always detects duplicate groups (read-only). Repair deletes the non-canonical copies, targeted by `event_id` plus their `token` (the spike showed this works on MongoDB 8.0.40; deleting a same-token tie by `_id` is verified in feature 7c); rebuilding the collection from the deterministic source remains the fallback if a future server version changes this. Differing payloads are reported as conflicts, which indicate a bug.
+- **Reconciliation** (`iip-reconcile`, feature 7c) always detects duplicate groups (read-only). Repair deletes each planned non-canonical copy by `event_id` + `token` + `_id`, so neither the canonical copy nor a copy that arrives mid-repair can match. Filtering on these non-meta fields was measured on MongoDB 8.0.40 (the spike, and the 7c live tests); rebuilding the collection from the deterministic source remains the fallback if a future server version changes this. Differing payloads are reported as conflicts, which indicate a bug, and are never repaired.
 
 **Guarantee:** for every event that reaches `DONE` there is exactly one *logical* reading (≥ 1 physical copy, rarely 2), and counters are applied once per `event_id`.
 
