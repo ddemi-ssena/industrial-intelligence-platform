@@ -16,8 +16,12 @@ from pymongo import UpdateOne
 from pymongo.errors import (
     AutoReconnect,
     BulkWriteError,
+    ExecutionTimeout,
+    NetworkTimeout,
     OperationFailure,
+    PyMongoError,
     ServerSelectionTimeoutError,
+    WTimeoutError,
 )
 
 PASSWORD = "s3cret-password-value"
@@ -337,3 +341,31 @@ def test_consumer_commits_manually_with_cooperative_assignment() -> None:
     assert kio.CONSUMER_CONFIG["partition.assignment.strategy"] == "cooperative-sticky"
     assert kio.CONSUMER_CONFIG["auto.offset.reset"] == "earliest"
     assert kio.PRODUCER_CONFIG["acks"] == "all" and kio.PRODUCER_CONFIG["enable.idempotence"]
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        AutoReconnect("down"),
+        NetworkTimeout("socket timed out"),
+        ExecutionTimeout("operation exceeded time limit", code=50),
+        WTimeoutError("waiting for replication timed out", code=64),
+    ],
+)
+def test_connection_problems_and_timeouts_classify_as_transient(error: PyMongoError) -> None:
+    assert isinstance(ms.classify(error, "insert"), lp.TransientError)
+
+
+def test_other_mongo_errors_classify_as_fatal() -> None:
+    result = ms.classify(OperationFailure("Document failed validation", code=121), "insert")
+    assert isinstance(result, lp.FatalError)
+    assert "insert failed (OperationFailure" in str(result)
+
+
+def test_owner_is_unique_per_run_and_names_the_process() -> None:
+    import os
+    import re
+
+    first, second = cli.make_owner(), cli.make_owner()
+    assert re.fullmatch(rf".+:{os.getpid()}:[0-9a-f]{{8}}", first)
+    assert first != second

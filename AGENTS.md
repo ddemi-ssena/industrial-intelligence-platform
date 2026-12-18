@@ -102,8 +102,11 @@ Run Python commands from the repo root and frontend commands from `frontend/`.
   (`--speed N|max`, `--interval S`, `--start/--end`, `--limit`; see `--help`;
   needs the core profile and the Parquet)
 - Run the processor: `uv run --env-file .env iip-processor` (consumes `sensor.raw`
-  and `sensor.dlq`; writes `sensor.processed`, `sensor.dlq` and MongoDB
-  `data_quality_logs`; needs the core profile and `.env`)
+  and `sensor.dlq`; writes MongoDB `sensor_readings` and `ingest_ledger`, then
+  `sensor.processed`, `sensor.dlq` and `data_quality_logs`; needs the core profile and
+  `.env`)
+- MongoDB live adapter tests: `uv run --env-file .env pytest services/processor`
+  (throwaway `iip_test_*` databases; skipped without `.env`)
 - Stop: `docker compose --profile core down`
 - Validate compose file: `docker compose config -q`
 

@@ -45,6 +45,18 @@ Timeout semantics (MongoDB and PyMongo docs, read 2026-12-15):
 1. **Claim.** An atomic upsert takes the lease when the event is new or its lease has expired.
    - It sets `lease_until = $$NOW + 60s` (server clock) and increments `token`.
    - A DuplicateKey error means someone else holds a live lease, or the event is further along.
+   - Refinement (feature 7b): the owner already holding a live lease may claim again, which takes
+     the next token. After an unknown-outcome insert, the same sequential process retries at
+     once instead of waiting 60 s for its own lease. The takeover's copy check prevents a second
+     insert, unless the abandoned write lands late; that leaves identical copies, exactly like
+     the cross-owner late write below.
+   - Implementation note (measured on 8.0.40): MongoDB rejects `$expr` in an upsert's filter
+     (code 224). The filter therefore excludes only `DONE`, and the lease rule is a `$cond` in
+     the pipeline update; an entry that is not claimable is rewritten unchanged. A DuplicateKey
+     error then means `DONE`, and a foreign live lease shows up in the follow-up read instead.
+   - A batch that meets a foreign live lease, or loses a fencing check, releases the claims it
+     still holds before backing off. Otherwise the same-owner reclaim would extend them on every
+     retry, and two processors splitting one batch would block each other forever.
 2. **Insert the reading.**
    - Fresh claim: insert directly.
    - Takeover claim: check whether a copy exists first, and insert only if none does.

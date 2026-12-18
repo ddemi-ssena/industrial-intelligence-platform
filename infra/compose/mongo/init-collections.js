@@ -7,7 +7,8 @@
 // MongoDB 8.0 rejects validators on time series collections (createCollection: "'timeseries' is
 // not allowed with 'validator'"; collMod: "option not supported on a time-series collection").
 // `sensor_readings` therefore has no database validator: its document shape is enforced by the
-// processor's single write path (feature 7b) and documented in docs/mongodb.md.
+// processor's single write path (`iip_core.processing.reading_document`) and documented in
+// docs/mongodb.md.
 
 const env = process.env;
 const required = ["MONGO_ROOT_USERNAME", "MONGO_ROOT_PASSWORD"];
@@ -24,40 +25,8 @@ const uri =
   `${encodeURIComponent(env.MONGO_ROOT_PASSWORD)}@${host}:27017/admin`;
 const target = connect(uri).getSiblingDB(dbName);
 
-const ANALOG = ["TP2", "TP3", "H1", "DV_pressure", "Reservoirs", "Oil_temperature", "Motor_current"];
-const DIGITAL = [
-  "COMP", "DV_eletric", "Towers", "MPG", "LPS", "Pressure_switch", "Oil_level", "Caudal_impulses",
-];
 const INTEGER = ["int", "long"];
 const STRICT = { validationLevel: "strict", validationAction: "error" };
-
-// Documentation of the enforced-in-code shape; not applied to the database (see above).
-function sensorReadingsSchema() {
-  const properties = {
-    _id: {},
-    timestamp: { bsonType: "date" },
-    meta: {
-      bsonType: "object",
-      required: ["machine_id", "source"],
-      additionalProperties: false,
-      properties: {
-        machine_id: { bsonType: "string", minLength: 1 },
-        source: { bsonType: "string", minLength: 1 },
-      },
-    },
-    event_id: { bsonType: "string", pattern: "^mp3-[0-9a-f]{32}$" },
-    token: { bsonType: INTEGER, minimum: 1 },
-    processing_version: { bsonType: "string", minLength: 1 },
-  };
-  for (const name of ANALOG) properties[name] = { bsonType: "double" };
-  for (const name of DIGITAL) properties[name] = { bsonType: "int", enum: [0, 1] };
-  return {
-    bsonType: "object",
-    required: ["timestamp", "meta", "event_id", "token", "processing_version", ...ANALOG, ...DIGITAL],
-    additionalProperties: false,
-    properties,
-  };
-}
 
 const LEDGER_SCHEMA = {
   bsonType: "object",
@@ -115,7 +84,7 @@ const COLLECTIONS = [
   {
     name: "sensor_readings",
     timeseries: { timeField: "timestamp", metaField: "meta", granularity: "seconds" },
-    schema: null, // see the header: enforced in code, shape in sensorReadingsSchema()
+    schema: null, // see the header: enforced in code by iip_core.processing.reading_document
     indexes: [
       { key: { event_id: 1 }, name: "event_id_1" },
       { key: { "meta.machine_id": 1, timestamp: -1 }, name: "machine_time_desc" },

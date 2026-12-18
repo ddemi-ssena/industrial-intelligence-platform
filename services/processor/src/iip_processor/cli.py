@@ -1,10 +1,13 @@
-"""`iip-processor`: validate `sensor.raw`, publish `sensor.processed`, mirror `sensor.dlq` into
-MongoDB `data_quality_logs`. Run with `uv run --env-file .env iip-processor`."""
+"""`iip-processor`: validate `sensor.raw`, store valid readings in MongoDB `sensor_readings`
+through the `ingest_ledger` protocol (ADR-0002), publish `sensor.processed`, and mirror
+`sensor.dlq` into `data_quality_logs`. Run with `uv run --env-file .env iip-processor`."""
 
 import argparse
 import logging
 import os
+import secrets
 import signal
+import socket
 import threading
 import time
 from collections.abc import Mapping, Sequence
@@ -21,12 +24,16 @@ from iip_processor.kafka_io import (
 from iip_processor.loop import TOPIC_DLQ, TOPIC_PROCESSED, TOPIC_RAW, FatalError, Processor
 from iip_processor.mongo_store import (
     COLLECTION,
+    LEDGER,
+    READINGS,
+    MongoReadings,
     MongoStore,
     check_mongo,
     make_client,
     settings_from_env,
 )
 from iip_processor.mongo_store import StartupError as MongoStartupError
+from iip_processor.persistence import LedgerStore
 
 DEFAULT_BOOTSTRAP = "localhost:9094"
 STARTUP_TIMEOUT_S = 10.0
@@ -41,8 +48,9 @@ def parse_args(
     parser = argparse.ArgumentParser(
         prog="iip-processor",
         description=(
-            "Validate and clean sensor.raw into sensor.processed, reject to sensor.dlq, and "
-            "record every DLQ message in MongoDB data_quality_logs. Ctrl+C stops cleanly. "
+            "Validate and clean sensor.raw, store valid readings in MongoDB sensor_readings "
+            "(idempotently, through ingest_ledger), publish them to sensor.processed, reject to "
+            "sensor.dlq, and record every DLQ message in data_quality_logs. Ctrl+C stops cleanly. "
             "MongoDB credentials come from MONGO_ROOT_USERNAME / MONGO_ROOT_PASSWORD "
             "(MONGO_PORT, MONGO_DATABASE optional); run with `uv run --env-file .env`."
         ),
@@ -53,6 +61,11 @@ def parse_args(
         help="Kafka bootstrap servers (default: $KAFKA_BOOTSTRAP_SERVERS or localhost:9094)",
     )
     return parser.parse_args(argv)
+
+
+def make_owner() -> str:
+    """This run's ledger owner: unique per process, readable in the ledger."""
+    return f"{socket.gethostname()}:{os.getpid()}:{secrets.token_hex(4)}"
 
 
 def _install_stop_handlers(stop: threading.Event) -> None:
@@ -102,11 +115,19 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
     _install_stop_handlers(stop)
     consumer = make_consumer(args.bootstrap_servers)
     consumer.subscribe([TOPIC_RAW, TOPIC_DLQ])
+    database = client[settings.database]
+    owner = make_owner()
     log.info(
-        "consuming %s and %s from %s into %s, %s.%s (Ctrl+C stops cleanly)",
+        "consuming %s and %s from %s into %s.%s (ledger %s.%s, owner %s), %s and %s.%s "
+        "(Ctrl+C stops cleanly)",
         TOPIC_RAW,
         TOPIC_DLQ,
         args.bootstrap_servers,
+        settings.database,
+        READINGS,
+        settings.database,
+        LEDGER,
+        owner,
         TOPIC_PROCESSED,
         settings.database,
         COLLECTION,
@@ -114,7 +135,8 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
     processor = Processor(
         KafkaSource(consumer),
         KafkaSink(producer, stop),
-        MongoStore(client[settings.database][COLLECTION]),
+        MongoStore(database[COLLECTION]),
+        LedgerStore(MongoReadings(database[LEDGER], database[READINGS]), owner),
         stop,
         time.monotonic,
     )

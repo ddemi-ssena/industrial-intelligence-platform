@@ -1,4 +1,5 @@
-"""MongoDB adapter: insert-if-absent writes into `data_quality_logs`, plus the startup check."""
+"""MongoDB adapters: the ADR-0002 ledger and `sensor_readings` writes, insert-if-absent writes
+into `data_quality_logs`, and the startup check."""
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -6,14 +7,21 @@ from datetime import UTC, datetime
 from typing import Any, Final, Protocol
 
 from pymongo import MongoClient, UpdateOne
+from pymongo.collection import Collection as PyCollection
 from pymongo.errors import BulkWriteError, ConnectionFailure, OperationFailure, PyMongoError
+from pymongo.write_concern import WriteConcern
 
 from iip_processor.loop import DqWrite, FatalError, TransientError
+from iip_processor.persistence import CLAIMED, DONE, PERSISTED, Claim
 
 COLLECTION: Final = "data_quality_logs"
+LEDGER: Final = "ingest_ledger"
+READINGS: Final = "sensor_readings"
+LEASE_MS: Final = 60_000
 DEFAULT_PORT: Final = 27017
 DEFAULT_DATABASE: Final = "iip"
 SERVER_SELECTION_TIMEOUT_MS: Final = 5_000
+CLIENT_TIMEOUT_MS: Final = 10_000  # every operation; a timed-out write has an unknown outcome
 DUPLICATE_KEY: Final = 11000
 START_HINT: Final = "start it with `docker compose --profile core up -d`"
 
@@ -61,6 +69,7 @@ def make_client(settings: MongoSettings) -> MongoClient[dict[str, Any]]:
         authSource="admin",
         tz_aware=True,
         serverSelectionTimeoutMS=SERVER_SELECTION_TIMEOUT_MS,
+        timeoutMS=CLIENT_TIMEOUT_MS,
         appname="iip-processor",
     )
 
@@ -78,6 +87,14 @@ def check_mongo(client: MongoClient[dict[str, Any]], settings: MongoSettings) ->
             f"MongoDB rejected user {settings.username!r} (code {exc.code}); check "
             "MONGO_ROOT_USERNAME and MONGO_ROOT_PASSWORD in .env"
         ) from exc
+
+
+def classify(exc: PyMongoError, what: str) -> TransientError | FatalError:
+    """Connection problems and timeouts are retryable (a timed-out write may still have been
+    applied, ADR-0002); anything else stops the processor."""
+    if isinstance(exc, ConnectionFailure) or exc.timeout:
+        return TransientError(f"{what}: MongoDB unavailable or timed out ({type(exc).__name__})")
+    return FatalError(f"{what} failed ({type(exc).__name__}: {exc})")
 
 
 class Collection(Protocol):
@@ -129,9 +146,127 @@ class MongoStore:
             if duplicates_only and not exc.details.get("writeConcernErrors"):
                 return
             raise FatalError(f"data_quality_logs write failed: {errors[:1]}") from exc
-        except ConnectionFailure as exc:
-            raise TransientError(f"MongoDB unavailable ({type(exc).__name__})") from exc
         except PyMongoError as exc:
-            raise FatalError(
-                f"data_quality_logs write failed ({type(exc).__name__}: {exc})"
-            ) from exc
+            raise classify(exc, "data_quality_logs write") from exc
+
+
+Document = dict[str, Any]
+
+
+class MongoReadings:
+    """The `ReadingBackend` over `ingest_ledger` and `sensor_readings` (ADR-0002).
+
+    Leases use the server clock (`$$NOW`), so processor clocks never matter. Every mark is
+    fenced on `{owner, token}`; the time series insert cannot be, which is why its payload is
+    deterministic and readers collapse copies on `event_id`.
+    """
+
+    def __init__(self, ledger: PyCollection[Document], readings: PyCollection[Document]) -> None:
+        self._ledger = ledger
+        self._readings = readings.with_options(write_concern=WriteConcern(j=True))
+
+    def claim(self, ids: Sequence[str], owner: str) -> dict[str, Claim]:
+        # MongoDB rejects `$expr` in an upsert's filter (code 224), so the filter excludes only
+        # DONE and the lease rule is evaluated inside the pipeline: an entry that is new, past
+        # its lease, or already this owner's is taken; any other entry is rewritten unchanged.
+        mine = {"$literal": owner}
+        take = {
+            "$or": [
+                {"$eq": [{"$type": "$token"}, "missing"]},
+                {"$lt": ["$lease_until", "$$NOW"]},
+                {"$eq": ["$owner", mine]},
+            ]
+        }
+        update = [
+            {
+                "$set": {
+                    "state": {"$cond": [take, CLAIMED, "$state"]},
+                    "owner": {"$cond": [take, mine, "$owner"]},
+                    "token": {"$cond": [take, {"$add": [{"$ifNull": ["$token", 0]}, 1]}, "$token"]},
+                    "lease_until": {"$cond": [take, {"$add": ["$$NOW", LEASE_MS]}, "$lease_until"]},
+                    "persisted_token": {"$ifNull": ["$persisted_token", None]},
+                }
+            }
+        ]
+        requests = [UpdateOne({"_id": i, "state": {"$ne": DONE}}, update, upsert=True) for i in ids]
+        try:
+            result = self._ledger.bulk_write(requests, ordered=False)
+            fresh = set((result.upserted_ids or {}).values())
+        except BulkWriteError as exc:
+            # A duplicate key means the entry exists but is not claimable: leased or DONE.
+            others = [
+                e for e in exc.details.get("writeErrors", []) if e.get("code") != DUPLICATE_KEY
+            ]
+            if others or exc.details.get("writeConcernErrors"):
+                raise classify(exc, f"{LEDGER} claim") from exc
+            fresh = {u["_id"] for u in exc.details.get("upserted", [])}
+        except PyMongoError as exc:
+            raise classify(exc, f"{LEDGER} claim") from exc
+        entries = self._find(ids, f"{LEDGER} read after claim")
+        return {
+            e["_id"]: Claim(e["state"], e["owner"], int(e["token"]), e["_id"] in fresh)
+            for e in entries
+        }
+
+    def existing(self, ids: Sequence[str]) -> set[str]:
+        try:
+            return {str(i) for i in self._readings.distinct("event_id", {"event_id": {"$in": ids}})}
+        except PyMongoError as exc:
+            raise classify(exc, f"{READINGS} copy check") from exc
+
+    def insert(self, documents: Sequence[dict[str, object]]) -> None:
+        try:
+            self._readings.insert_many(list(documents), ordered=False)
+        except PyMongoError as exc:
+            raise classify(exc, f"{READINGS} insert") from exc
+
+    def mark_persisted(self, claims: Mapping[str, Claim]) -> set[str]:
+        return self._mark(claims, PERSISTED, persisted=True)
+
+    def mark_done(self, claims: Mapping[str, Claim]) -> set[str]:
+        return self._mark(claims, DONE, persisted=False)
+
+    def release(self, claims: Mapping[str, Claim]) -> None:
+        requests = [
+            UpdateOne(
+                {"_id": i, "owner": c.owner, "token": c.token},
+                [{"$set": {"lease_until": {"$subtract": ["$$NOW", 1]}}}],  # past: claimable now
+            )
+            for i, c in claims.items()
+        ]
+        try:
+            self._ledger.bulk_write(requests, ordered=False)
+        except PyMongoError as exc:
+            raise classify(exc, f"{LEDGER} release") from exc
+
+    def _mark(self, claims: Mapping[str, Claim], state: str, *, persisted: bool) -> set[str]:
+        what = f"{LEDGER} mark {state}"
+        requests = [
+            UpdateOne(
+                {"_id": i, "owner": c.owner, "token": c.token},
+                {
+                    "$set": {"state": state, "persisted_token": c.token}
+                    if persisted
+                    else {"state": state}
+                },
+            )
+            for i, c in claims.items()
+        ]
+        try:
+            self._ledger.bulk_write(requests, ordered=False)
+        except PyMongoError as exc:
+            raise classify(exc, what) from exc
+        return {
+            e["_id"]
+            for e in self._find(list(claims), what)
+            if e["state"] == state
+            and (e["owner"], int(e["token"])) == (claims[e["_id"]].owner, claims[e["_id"]].token)
+        }
+
+    def _find(self, ids: Sequence[str], what: str) -> list[Document]:
+        try:
+            return list(
+                self._ledger.find({"_id": {"$in": list(ids)}}, {"state": 1, "owner": 1, "token": 1})
+            )
+        except PyMongoError as exc:
+            raise classify(exc, what) from exc

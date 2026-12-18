@@ -203,7 +203,17 @@ changes its document. Indexes and schema validation arrive with the MongoDB coll
 
 ## Processor delivery guarantee
 
-At-least-once. The processor commits a batch's offsets only after every output message is
-acknowledged by Kafka and every `data_quality_logs` write is confirmed by MongoDB, retrying
-connection failures with backoff (0.5 s doubling to 30 s). A crash or a retry can therefore
-publish an output twice; copies are identical and are deduplicated downstream by `event_id`.
+At-least-once delivery with effectively-once storage ([ADR-0002](adr/0002-idempotent-timeseries-persistence.md)).
+For each batch the processor:
+
+1. stores every valid reading in `sensor_readings` through the `ingest_ledger` protocol
+   (claim, insert with `j: true`, PERSISTED, DONE; see [mongodb.md](mongodb.md));
+2. publishes `sensor.processed` and `sensor.dlq` and waits until Kafka acknowledges every message;
+3. writes the `data_quality_logs` entries;
+4. commits the offsets.
+
+Connection failures and timeouts are retried with backoff (0.5 s doubling to 30 s); a timed-out
+write counts as outcome unknown, so the batch is retried from step 1. A crash or a retry can
+therefore repeat any step. Repeats are harmless: an event already DONE is not written again, a
+takeover inserts only when no copy exists, and outputs are identical and deduplicated
+downstream by `event_id`.

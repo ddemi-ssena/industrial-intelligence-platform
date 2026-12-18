@@ -1,9 +1,11 @@
-"""The processor's batch loop: route `sensor.raw`, mirror `sensor.dlq`, commit only confirmed work.
+"""The processor's batch loop: route `sensor.raw`, persist valid readings, mirror `sensor.dlq`,
+commit only confirmed work.
 
 Kafka and MongoDB are injected through small Protocols, so the loop is tested with fakes.
-Delivery is at-least-once: a batch's offsets are committed only after every output message is
-acknowledged and every data-quality entry is stored. A crash or a retry can therefore publish an
-output twice; outputs are deterministic and deduplicated downstream by `event_id`.
+Per batch: valid readings are stored and marked DONE in the ledger first (ADR-0002), then every
+output message is published and acknowledged, then data-quality entries are stored, and the
+offsets are committed last. A crash or a retry can therefore repeat any step; each step is
+idempotent, and outputs are deterministic and deduplicated downstream by `event_id`.
 """
 
 import logging
@@ -11,6 +13,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Final, Protocol
 
+from iip_core.events import SensorEvent
 from iip_core.processing import DqEntry, dlq_key, dq_entry, process_raw, processor_dlq_record
 
 TOPIC_RAW: Final = "sensor.raw"
@@ -60,6 +63,15 @@ class DqWrite:
     offset: int
 
 
+@dataclass(frozen=True)
+class PersistResult:
+    """What one `persist` call did: new copies, takeovers that found a copy, events already DONE."""
+
+    inserted: int = 0
+    skipped_existing: int = 0
+    already_done: int = 0
+
+
 class Source(Protocol):
     def fetch(self, max_messages: int, timeout: float) -> list[Inbound]: ...
 
@@ -85,6 +97,13 @@ class Store(Protocol):
         ...
 
 
+class ReadingStore(Protocol):
+    def persist(self, events: Sequence[SensorEvent]) -> PersistResult:
+        """Store each event in `sensor_readings` and mark it DONE in the ledger (ADR-0002);
+        raises `TransientError` (retry the whole batch) or `FatalError` (stop)."""
+        ...
+
+
 class StopSignal(Protocol):
     def is_set(self) -> bool: ...
 
@@ -96,13 +115,18 @@ class Stats:
     consumed: int = 0
     processed: int = 0
     rejected: int = 0
+    stored: int = 0
+    skipped_existing: int = 0
+    already_done: int = 0
     dq_logged: int = 0
     retries: int = 0
 
     def line(self, rate: float) -> str:
         return (
             f"consumed={self.consumed} processed={self.processed} rejected={self.rejected} "
-            f"dq_logged={self.dq_logged} retries={self.retries} rate={rate:.0f} msg/s"
+            f"stored={self.stored} skipped_existing={self.skipped_existing} "
+            f"already_done={self.already_done} dq_logged={self.dq_logged} "
+            f"retries={self.retries} rate={rate:.0f} msg/s"
         )
 
 
@@ -129,6 +153,7 @@ class Processor:
     source: Source
     sink: Sink
     store: Store
+    readings: ReadingStore
     stop: StopSignal
     clock: Callable[[], float]
     stats: Stats = field(default_factory=Stats)
@@ -151,6 +176,7 @@ class Processor:
 
     def _handle(self, batch: Sequence[Inbound]) -> bool:
         outputs: list[_Output] = []
+        readings: list[SensorEvent] = []
         writes: list[DqWrite] = []
         offsets: Offsets = {}
         for message in batch:
@@ -158,13 +184,18 @@ class Processor:
             position = (message.topic, message.partition)
             offsets[position] = max(offsets.get(position, 0), message.offset + 1)
             if message.topic == TOPIC_RAW:
-                outputs.append(self._route(message))
+                output, event = self._route(message)
+                outputs.append(output)
+                if event is not None:
+                    readings.append(event)
             elif message.topic == TOPIC_DLQ:
                 entry = dq_entry(message.value)
                 writes.append(DqWrite(entry, message.partition, message.offset))
             else:
                 log.warning("ignoring message from unexpected topic %s", message.topic)
 
+        if readings and not self._persist(readings):
+            return False
         if not self._deliver(outputs):
             return False
         if writes:
@@ -178,12 +209,24 @@ class Processor:
             log.warning("offsets lost to a rebalance; the batch will be redelivered")
         return True
 
-    def _route(self, message: Inbound) -> _Output:
+    def _persist(self, events: Sequence[SensorEvent]) -> bool:
+        """Store the batch's readings (retried as a whole); `False` if stopped first."""
+        results: list[PersistResult] = []
+        if not self._retry(lambda: results.append(self.readings.persist(events)), "persist"):
+            return False
+        [result] = results
+        self.stats.stored += result.inserted
+        self.stats.skipped_existing += result.skipped_existing
+        self.stats.already_done += result.already_done
+        return True
+
+    def _route(self, message: Inbound) -> tuple[_Output, SensorEvent | None]:
         outcome = process_raw(message.key, message.value)
         if outcome.processed is not None:
             self.stats.processed += 1
             assert outcome.machine_id is not None
-            return _Output(TOPIC_PROCESSED, outcome.machine_id.encode(), outcome.processed)
+            output = _Output(TOPIC_PROCESSED, outcome.machine_id.encode(), outcome.processed)
+            return output, outcome.event
         self.stats.rejected += 1
         log.warning(
             "rejected %s[%d]@%d: %s",
@@ -195,7 +238,7 @@ class Processor:
         record = processor_dlq_record(
             outcome, message.topic, message.partition, message.offset, message.key, message.value
         )
-        return _Output(TOPIC_DLQ, dlq_key(outcome, message.key), record)
+        return _Output(TOPIC_DLQ, dlq_key(outcome, message.key), record), None
 
     # ------------------------------------------------------------------ confirmation
 

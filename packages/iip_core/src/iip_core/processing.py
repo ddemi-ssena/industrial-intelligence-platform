@@ -57,6 +57,7 @@ class RawOutcome:
     event_id: str | None = None
     machine_id: str | None = None
     timestamp: datetime | None = None
+    event: SensorEvent | None = None  # the validated event, for processed outcomes only
 
 
 @dataclass(frozen=True)
@@ -93,6 +94,26 @@ def encode_processed(event: SensorEvent) -> bytes:
             "processing_version": PROCESSING_VERSION,
         }
     )
+
+
+def reading_document(event: SensorEvent, token: int) -> dict[str, object]:
+    """The `sensor_readings` document for one validated event (docs/mongodb.md).
+
+    MongoDB cannot validate time series documents, so this builder is the enforcement point:
+    exactly these fields, analogs as floats, digitals as integers 0/1. `_id` is left to MongoDB.
+    """
+    if isinstance(token, bool) or not isinstance(token, int) or token < 1:
+        raise ValueError(f"token must be an int of at least 1, got {token!r}")
+    doc: dict[str, object] = {
+        "timestamp": event.timestamp,
+        "meta": {"machine_id": event.machine_id, "source": event.source},
+        "event_id": event.event_id,
+        "token": token,
+        "processing_version": PROCESSING_VERSION,
+    }
+    doc.update({name: float(event.sensor_data[name]) for name in ANALOG_SENSORS})
+    doc.update({name: int(event.sensor_data[name]) for name in DIGITAL_SENSORS})
+    return doc
 
 
 def range_issues(event: SensorEvent) -> list[ValidationIssue]:
@@ -141,6 +162,7 @@ def process_raw(key: bytes | None, value: bytes | None) -> RawOutcome:
             result.event.event_id,
             result.event.machine_id,
             result.event.timestamp,
+            result.event,
         )
     return RawOutcome(None, tuple(issues), context_id, context_machine, context_ts)
 

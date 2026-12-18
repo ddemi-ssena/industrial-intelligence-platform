@@ -284,3 +284,49 @@ def test_anything_else_is_unknown_and_kept_as_text(value: bytes | None) -> None:
 def test_same_record_gives_the_same_entry_id() -> None:
     assert pr.dq_entry(_producer_record()).id == pr.dq_entry(_producer_record()).id
     assert pr.dq_entry(_producer_record()).id != pr.dq_entry(_producer_record(source_row=1)).id
+
+
+# ------------------------------------------------------------------ sensor_readings document
+
+
+def test_reading_document_has_exactly_the_documented_fields_and_types() -> None:
+    outcome = pr.process_raw(KEY, _raw())
+    assert outcome.event is not None
+    doc = pr.reading_document(outcome.event, 3)
+    assert set(doc) == {
+        "timestamp",
+        "meta",
+        "event_id",
+        "token",
+        "processing_version",
+        *ev.ANALOG_SENSORS,
+        *ev.DIGITAL_SENSORS,
+    }
+    assert doc["timestamp"] == datetime(2020, 2, 1, tzinfo=UTC)
+    assert doc["meta"] == {"machine_id": MACHINE, "source": "metropt3"}
+    assert (doc["event_id"], doc["token"], doc["processing_version"]) == (FIRST_ID, 3, "1")
+    assert all(type(doc[n]) is float for n in ev.ANALOG_SENSORS)
+    assert all(type(doc[n]) is int and doc[n] in (0, 1) for n in ev.DIGITAL_SENSORS)
+
+
+def test_reading_document_stores_integer_analogs_as_floats() -> None:
+    values: dict[str, Any] = dict.fromkeys(ev.ANALOG_SENSORS, 0)
+    values.update(dict.fromkeys(ev.DIGITAL_SENSORS, 1))
+    event = ev.build_event("2020-02-01 00:00:10", values)
+    doc = pr.reading_document(event, 1)
+    assert all(type(doc[n]) is float and doc[n] == 0.0 for n in ev.ANALOG_SENSORS)
+    assert all(doc[n] == 1 for n in ev.DIGITAL_SENSORS)
+
+
+@pytest.mark.parametrize("token", [0, -1, True, 1.0, "1"])
+def test_reading_document_rejects_bad_tokens(token: Any) -> None:
+    outcome = pr.process_raw(KEY, _raw())
+    assert outcome.event is not None
+    with pytest.raises(ValueError):
+        pr.reading_document(outcome.event, token)
+
+
+def test_only_processed_outcomes_carry_the_event() -> None:
+    assert pr.process_raw(KEY, _raw()).event is not None
+    assert pr.process_raw(KEY, b"not json").event is None
+    assert pr.process_raw(b"other", _raw()).event is None

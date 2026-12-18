@@ -50,9 +50,9 @@ was measured on a throwaway database:
 - `createCollection` fails with "'timeseries' is not allowed with 'validator'";
 - `collMod` fails with "option not supported on a time-series collection: validator".
 
-The shape above is therefore enforced in code, on the processor's single write path (feature
-7b). The init script keeps it as a reference (`sensorReadingsSchema()`) and logs
-"no validator (enforced in code)".
+The shape above is therefore enforced in code: every document is built by
+`iip_core.processing.reading_document`, on the processor's single write path. The init script
+logs "no validator (enforced in code)".
 
 Unique indexes are not supported either, so one document per `event_id` cannot be enforced.
 Readers collapse copies on `event_id` (ADR-0002).
@@ -66,7 +66,7 @@ Indexes:
 
 ## ingest_ledger (regular collection)
 
-The lease and fencing record per event (ADR-0002, written from feature 7b):
+The lease and fencing record per event (ADR-0002), written by the processor:
 
 | field | type |
 |---|---|
@@ -78,7 +78,28 @@ The lease and fencing record per event (ADR-0002, written from feature 7b):
 | `persisted_token` | long, int or null |
 
 `persisted_token` is optional; all other fields are required and no others are allowed. There
-is no secondary index yet.
+is no secondary index: every ledger query is by `_id`.
+
+How the processor uses it, per batch (one bulk operation per step):
+
+1. **Claim.** An upsert filtered on `{_id, state: {$ne: "DONE"}}` with a pipeline update takes
+   an entry that is new, past `lease_until`, or already held by the same owner. It sets
+   `state: CLAIMED`, `owner`, `token + 1` and `lease_until = $$NOW + 60 s`; any other entry is
+   rewritten unchanged. The lease rule sits in the pipeline (`$cond`) because MongoDB rejects
+   `$expr` in an upsert's filter (code 224, measured on 8.0.40). A duplicate-key error means
+   the entry is `DONE`. A follow-up read returns every entry's owner and token, which tells a
+   fresh claim, a takeover and a foreign live lease apart.
+2. **Insert** the reading documents into `sensor_readings` with `j: true`. A takeover (an entry
+   claimed before) first checks `event_id` for an existing copy and inserts only if there is
+   none.
+3. **PERSISTED**, then **DONE**, each conditional on `{owner, token}` (fencing). An entry
+   that no longer matches has been taken over; the processor retries the batch.
+
+Owners are `<hostname>:<pid>:<8 hex>`, unique per processor run and logged at startup. A
+foreign live lease makes the processor back off and retry until the lease expires. Before it
+backs off, it releases the claims it took in that call (`lease_until` set just before `$$NOW`,
+fenced on `{owner, token}`), so two processors that split a batch cannot keep extending each
+other's leases. It does the same with the claims it still holds after losing a fencing check.
 
 ## data_quality_logs (regular collection)
 

@@ -60,6 +60,9 @@ class Harness:
     delivery_errors: list[dict[int, str | None]] = field(default_factory=list)  # per attempt
     store_failures: int = 0
     store_fatal: bool = False
+    persisted: list[list[str]] = field(default_factory=list)
+    persist_failures: int = 0
+    persist_fatal: bool = False
     commit_failures: int = 0
     commit_result: bool = True
     refuse_send: bool = False
@@ -130,8 +133,20 @@ class Harness:
         self.events.append("store")
         self.writes.append(list(writes))
 
+    # readings
+    def persist(self, readings: Sequence[ev.SensorEvent]) -> lp.PersistResult:
+        if self.persist_fatal:
+            raise lp.FatalError("sensor_readings insert failed")
+        if self.persist_failures:
+            self.persist_failures -= 1
+            self.now += 0.1
+            raise lp.TransientError("MongoDB unavailable or timed out")
+        self.events.append("persist")
+        self.persisted.append([r.event_id for r in readings])
+        return lp.PersistResult(inserted=len(readings) - 1, skipped_existing=1)
+
     def run(self) -> lp.RunResult:
-        return lp.Processor(self, self, self, self, self.clock).run()
+        return lp.Processor(self, self, self, self, self, self.clock).run()
 
 
 def test_routes_raw_and_mirrors_dlq_then_commits() -> None:
@@ -146,7 +161,15 @@ def test_routes_raw_and_mirrors_dlq_then_commits() -> None:
     [[write]] = h.writes
     assert (write.entry.stage, write.partition, write.offset) == ("producer", 0, 7)
     assert h.commits == [{(lp.TOPIC_RAW, 0): 2, (lp.TOPIC_DLQ, 0): 8}]
-    assert h.events == ["send:sensor.processed", "send:sensor.dlq", "flush", "store", "commit"]
+    assert h.events == [
+        "persist",
+        "send:sensor.processed",
+        "send:sensor.dlq",
+        "flush",
+        "store",
+        "commit",
+    ]
+    assert h.persisted == [[json.loads(_valid(0))["event_id"]]]
     assert (result.stats.consumed, result.stats.processed, result.stats.rejected) == (3, 1, 1)
     assert result.stats.dq_logged == 1
 
@@ -172,6 +195,7 @@ def test_failed_delivery_is_retried_before_commit() -> None:
 
     assert result.exit_code == 0
     assert h.events == [
+        "persist",
         "send:sensor.processed",
         "send:sensor.processed",
         "flush",
@@ -307,3 +331,53 @@ def test_progress_is_logged_every_interval(caplog: pytest.LogCaptureFixture) -> 
         h.run()
     progress = [r.getMessage() for r in caplog.records if r.getMessage().startswith("progress")]
     assert progress and "consumed=2" in progress[0]
+
+
+# ------------------------------------------------------------------ persistence
+
+
+def test_readings_are_persisted_before_anything_is_published() -> None:
+    h = Harness([[_raw(0, _valid(0)), _raw(1, b"bad", key=None), _raw(2, _valid(1))]])
+    result = h.run()
+
+    assert h.events[0] == "persist"
+    assert h.persisted == [[json.loads(_valid(s))["event_id"] for s in (0, 1)]]  # valid only
+    stats = result.stats
+    assert (stats.stored, stats.skipped_existing, stats.already_done) == (1, 1, 0)
+    assert "stored=1 skipped_existing=1 already_done=0" in stats.line(0.0)
+
+
+def test_persist_failure_is_retried_with_nothing_published_or_committed() -> None:
+    h = Harness([[_raw(0, _valid(0))]])
+    h.persist_failures = 2
+    result = h.run()
+
+    assert result.exit_code == 0
+    assert result.stats.retries == 2
+    assert h.events == ["persist", "send:sensor.processed", "flush", "commit"]
+    assert h.now >= lp.BACKOFF_START_S * 3
+
+
+def test_stop_during_a_persist_retry_exits_2_without_publishing_or_committing() -> None:
+    h = Harness([[_raw(0, _valid(0))]])
+    h.persist_failures = 100
+    h.stop_at = 5.0
+    result = h.run()
+
+    assert result.exit_code == 2
+    assert h.sent == [] and h.commits == []
+
+
+def test_fatal_persist_error_propagates_before_any_output() -> None:
+    h = Harness([[_raw(0, _valid(0))]])
+    h.persist_fatal = True
+    with pytest.raises(lp.FatalError, match="insert failed"):
+        h.run()
+    assert h.sent == [] and h.commits == []
+
+
+def test_batches_without_valid_readings_skip_persistence() -> None:
+    h = Harness([[_dlq(0, PRODUCER_RECORD)], [_raw(0, b"bad", key=None)]])
+    assert h.run().exit_code == 0
+    assert "persist" not in h.events
+    assert len(h.commits) == 2
