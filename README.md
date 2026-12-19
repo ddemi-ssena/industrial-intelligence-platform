@@ -53,8 +53,8 @@ uv run iip-producer --speed max --limit 1000   # fast smoke run
 uv run iip-producer --speed 60                 # one source minute per second
 uv run iip-producer --help                     # --interval, --start/--end, --limit
 
-# Validate sensor.raw, store readings in MongoDB (idempotent), publish sensor.processed,
-# route rejects to sensor.dlq and log them in data_quality_logs
+# Validate sensor.raw, store readings in MongoDB (idempotent), update the Redis live state,
+# publish sensor.processed, route rejects to sensor.dlq and log them in data_quality_logs
 uv run --env-file .env iip-processor           # Ctrl+C stops after the current batch
 uv run --env-file .env iip-reconcile           # duplicate check (read-only; --repair to fix)
 docker compose --profile core down

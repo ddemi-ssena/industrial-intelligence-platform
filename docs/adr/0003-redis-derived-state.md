@@ -16,6 +16,8 @@ The dashboard needs fast access to the latest reading, current health status, co
   3. updates the latest-reading hash **only if the event's timestamp is newer**;
   4. refreshes the status key's heartbeat TTL;
   5. publishes a delta on the `live:events` pub/sub channel.
+- **Status is a heartbeat** (decided 2026-12-18, feature 8a). Every applied reading sets `machine:<id>:status` to `online` with a 60 s TTL; an absent key means `offline`. Health levels (healthy, warning, failing) are not defined yet: they need anomalies (feature 19) and failure records (feature 9).
+- **Versioned keys.** Every derived key lives under `v{n}:`, where `n` is read from `state:version` (missing means 1). The apply script only reads the pointer; the rebuild (feature 8b) writes the next version and switches it. Markers are not versioned.
 - **Marker TTL (24 h)** only needs to cover the window between the Redis apply and the ledger reaching `DONE` (ADR-0002). Worst case is ~100–170 MB during a full backfill; backfill mode may shorten it.
 - **`maxmemory 512mb` with `noeviction`.** When full, Redis rejects writes instead of silently evicting keys. Evicting idempotency markers would break duplicate protection.
 - **Redis unavailable:** the processor pauses the partition without committing offsets. The API falls back to MongoDB aggregations and reports `redis: degraded`.

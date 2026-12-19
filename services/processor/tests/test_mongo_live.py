@@ -11,7 +11,7 @@ event and one DONE ledger entry without any copy.
 
 import os
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -34,6 +34,16 @@ pytestmark = pytest.mark.skipif(
 A = "live:1:aaaaaaaa"
 B = "live:2:bbbbbbbb"
 Doc = dict[str, Any]
+
+
+class _NoLive:
+    """Redis is not under test here (see test_redis_live.py): nothing is applied."""
+
+    def apply(self, events: Sequence[ev.SensorEvent]) -> int:
+        return 0
+
+
+NO_LIVE = _NoLive()
 
 
 def _event(second: int) -> ev.SensorEvent:
@@ -161,10 +171,10 @@ def test_inserted_readings_match_the_documented_shape(db: Database[Doc]) -> None
 
 def test_ledger_store_end_to_end_and_redelivery(db: Database[Doc]) -> None:
     events = [_event(0), _event(10), _event(20)]
-    store = LedgerStore(_backend(db), A)
+    store = LedgerStore(_backend(db), A, NO_LIVE)
 
     assert store.persist(events) == lp.PersistResult(inserted=3)
-    assert LedgerStore(_backend(db), B).persist(events) == lp.PersistResult(already_done=3)
+    assert LedgerStore(_backend(db), B, NO_LIVE).persist(events) == lp.PersistResult(already_done=3)
     assert db[ms.READINGS].count_documents({}) == 3
     assert {e["state"] for e in db[ms.LEDGER].find()} == {DONE}
 
@@ -190,7 +200,7 @@ def test_crash_after_insert_then_same_owner_retry_adds_no_copy(db: Database[Doc]
     backend.insert([reading_document(e, claims[e.event_id].token) for e in events])
     # The process "dies" here: copies exist, the ledger still says CLAIMED.
 
-    assert LedgerStore(backend, A).persist(events) == lp.PersistResult(skipped_existing=2)
+    assert LedgerStore(backend, A, NO_LIVE).persist(events) == lp.PersistResult(skipped_existing=2)
     assert db[ms.READINGS].count_documents({}) == 2
     assert {(e["state"], e["token"]) for e in db[ms.LEDGER].find()} == {(DONE, 2)}
 
@@ -201,12 +211,12 @@ def test_crash_after_claim_then_takeover_after_lease_expiry(db: Database[Doc]) -
     backend.claim([e.event_id for e in events], A)  # A dies before inserting
 
     with pytest.raises(lp.TransientError, match=f"by {A}"):
-        LedgerStore(backend, B).persist(events)
+        LedgerStore(backend, B, NO_LIVE).persist(events)
     db[ms.LEDGER].update_many(
         {}, {"$set": {"lease_until": datetime.now(UTC) - timedelta(seconds=1)}}
     )
 
-    assert LedgerStore(backend, B).persist(events) == lp.PersistResult(inserted=2)
+    assert LedgerStore(backend, B, NO_LIVE).persist(events) == lp.PersistResult(inserted=2)
     copies = list(db[ms.READINGS].find({}, {"_id": 0, "token": 1}))
     assert copies == [{"token": 2}, {"token": 2}]
     assert {(e["state"], e["owner"]) for e in db[ms.LEDGER].find()} == {(DONE, B)}

@@ -62,7 +62,7 @@ Timeout semantics (MongoDB and PyMongo docs, read 2026-12-15):
    - Takeover claim: check whether a copy exists first, and insert only if none does.
    - The insert uses `j: true`. A **timeout means the outcome is UNKNOWN**: abandon, back off, and make no ledger, Redis or offset step.
 3. **Mark PERSISTED.** The update is conditional on `{owner, token}`; this is the fencing check.
-4. **Apply to Redis.** An idempotent Lua script (ADR-0003).
+4. **Apply to Redis.** An idempotent Lua script (ADR-0003), one call per event in one pipeline per batch (`iip_processor.redis_state`, feature 8a; keys in `docs/redis.md`). Redis unavailable or full raises a retryable error: the batch stays PERSISTED, and nothing is marked DONE, published or committed until a retry succeeds.
 5. **Mark DONE** (conditional on `{owner, token}`), publish `sensor.processed`, and commit the offset.
 
 **Fencing evaluation:**

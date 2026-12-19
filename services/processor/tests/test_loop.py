@@ -143,7 +143,9 @@ class Harness:
             raise lp.TransientError("MongoDB unavailable or timed out")
         self.events.append("persist")
         self.persisted.append([r.event_id for r in readings])
-        return lp.PersistResult(inserted=len(readings) - 1, skipped_existing=1)
+        return lp.PersistResult(
+            inserted=len(readings) - 1, skipped_existing=1, applied=len(readings)
+        )
 
     def run(self) -> lp.RunResult:
         return lp.Processor(self, self, self, self, self, self.clock).run()
@@ -331,6 +333,13 @@ def test_progress_is_logged_every_interval(caplog: pytest.LogCaptureFixture) -> 
         h.run()
     progress = [r.getMessage() for r in caplog.records if r.getMessage().startswith("progress")]
     assert progress and "consumed=2" in progress[0]
+    assert "applied=2" in progress[0]
+
+
+def test_applied_events_are_counted_in_the_stats() -> None:
+    h = Harness([[_raw(0, _valid(0)), _raw(1, _valid(1))], [_raw(2, _valid(2))]])
+    result = h.run()
+    assert result.stats.applied == 3
 
 
 # ------------------------------------------------------------------ persistence

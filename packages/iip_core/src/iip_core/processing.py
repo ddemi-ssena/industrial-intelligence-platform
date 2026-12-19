@@ -9,7 +9,7 @@ import hashlib
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import Final
 
 from iip_core.events import (
@@ -114,6 +114,45 @@ def reading_document(event: SensorEvent, token: int) -> dict[str, object]:
     doc.update({name: float(event.sensor_data[name]) for name in ANALOG_SENSORS})
     doc.update({name: int(event.sensor_data[name]) for name in DIGITAL_SENSORS})
     return doc
+
+
+_EPOCH: Final = datetime(1970, 1, 1, tzinfo=UTC)
+
+
+def _utc_ms(ts: datetime) -> int:
+    if ts.utcoffset() != timedelta(0):
+        raise ValueError(f"timestamp must be timezone-aware UTC, got {ts!r}")
+    return (ts - _EPOCH) // timedelta(milliseconds=1)
+
+
+def live_fields(event: SensorEvent) -> dict[str, str]:
+    """The Redis `latest_reading` hash for one event (docs/redis.md): every value a string,
+    analogs as `repr(float)` and digitals as `0`/`1`, plus `ts_ms` for the newer-only check."""
+    fields = {
+        "event_id": event.event_id,
+        "timestamp": wire_timestamp(event.timestamp),
+        "ts_ms": str(_utc_ms(event.timestamp)),
+        "processing_version": PROCESSING_VERSION,
+    }
+    fields.update({name: repr(float(event.sensor_data[name])) for name in ANALOG_SENSORS})
+    fields.update({name: str(int(event.sensor_data[name])) for name in DIGITAL_SENSORS})
+    return fields
+
+
+def live_delta(event: SensorEvent) -> str:
+    """The `live:events` JSON object without `total_events` and `newer`, which the Redis
+    script prepends (Lua's cjson would round the floats, so the JSON is built here)."""
+    _utc_ms(event.timestamp)
+    sensors: dict[str, object] = {name: float(event.sensor_data[name]) for name in ANALOG_SENSORS}
+    sensors.update({name: int(event.sensor_data[name]) for name in DIGITAL_SENSORS})
+    return _dumps(
+        {
+            "event_id": event.event_id,
+            "machine_id": event.machine_id,
+            "timestamp": wire_timestamp(event.timestamp),
+            "sensors": {name: sensors[name] for name in SENSOR_NAMES},
+        }
+    ).decode()
 
 
 def range_issues(event: SensorEvent) -> list[ValidationIssue]:

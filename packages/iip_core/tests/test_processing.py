@@ -1,7 +1,8 @@
 import base64
+import dataclasses
 import hashlib
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
 
 import pytest
@@ -330,3 +331,60 @@ def test_only_processed_outcomes_carry_the_event() -> None:
     assert pr.process_raw(KEY, _raw()).event is not None
     assert pr.process_raw(KEY, b"not json").event is None
     assert pr.process_raw(b"other", _raw()).event is None
+
+
+def test_live_fields_are_the_documented_strings() -> None:
+    outcome = pr.process_raw(KEY, _raw())
+    assert outcome.event is not None
+    fields = pr.live_fields(outcome.event)
+    assert set(fields) == {
+        "event_id",
+        "timestamp",
+        "ts_ms",
+        "processing_version",
+        *ev.ANALOG_SENSORS,
+        *ev.DIGITAL_SENSORS,
+    }
+    assert fields["event_id"] == FIRST_ID
+    assert fields["timestamp"] == "2020-02-01T00:00:00Z"
+    assert fields["ts_ms"] == "1580515200000"
+    assert fields["processing_version"] == pr.PROCESSING_VERSION
+    assert fields["Oil_temperature"] == "53.60000000000001"
+    assert fields["COMP"] == "1"
+    assert fields["LPS"] == "0"
+
+
+def test_live_fields_write_integer_analogs_as_floats() -> None:
+    values: dict[str, Any] = dict.fromkeys(ev.ANALOG_SENSORS, 0)
+    values.update(dict.fromkeys(ev.DIGITAL_SENSORS, 1))
+    fields = pr.live_fields(ev.build_event("2020-02-01 00:00:10", values))
+    assert all(fields[n] == "0.0" for n in ev.ANALOG_SENSORS)
+    assert all(fields[n] == "1" for n in ev.DIGITAL_SENSORS)
+    assert fields["ts_ms"] == "1580515210000"
+
+
+def test_live_delta_keeps_full_float_precision() -> None:
+    outcome = pr.process_raw(KEY, _raw())
+    assert outcome.event is not None
+    delta = json.loads(pr.live_delta(outcome.event))
+    assert list(delta) == ["event_id", "machine_id", "timestamp", "sensors"]
+    assert delta["event_id"] == FIRST_ID
+    assert delta["machine_id"] == MACHINE
+    assert delta["timestamp"] == "2020-02-01T00:00:00Z"
+    assert delta["sensors"]["Oil_temperature"] == 53.60000000000001
+    assert delta["sensors"]["COMP"] == 1
+    assert list(delta["sensors"]) == list(ev.SENSOR_NAMES)
+
+
+@pytest.mark.parametrize(
+    "ts",
+    [datetime(2020, 2, 1), datetime(2020, 2, 1, tzinfo=timezone(timedelta(hours=1)))],
+)
+def test_live_state_rejects_naive_or_non_utc_timestamps(ts: datetime) -> None:
+    outcome = pr.process_raw(KEY, _raw())
+    assert outcome.event is not None
+    event = dataclasses.replace(outcome.event, timestamp=ts)
+    with pytest.raises(ValueError):
+        pr.live_fields(event)
+    with pytest.raises(ValueError):
+        pr.live_delta(event)

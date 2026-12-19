@@ -1,4 +1,4 @@
-"""The ADR-0002 ledger protocol for one batch: claim, insert, PERSISTED, DONE.
+"""The ADR-0002 ledger protocol for one batch: claim, insert, PERSISTED, Redis apply, DONE.
 
 MongoDB access sits behind `ReadingBackend`, one bulk call per step, so crash and lost-ack
 behavior is tested with an in-memory fake. Every step is safe to repeat: a retried batch
@@ -56,15 +56,23 @@ class ReadingBackend(Protocol):
         ...
 
 
+class LiveState(Protocol):
+    def apply(self, events: Sequence[SensorEvent]) -> int:
+        """Apply each event to the Redis live state at most once (per-event marker); return how
+        many were newly applied. Raises `TransientError` (retry) or `FatalError` (stop)."""
+        ...
+
+
 class LedgerStore:
     """The processor's `ReadingStore`: one owner identity per process run."""
 
-    def __init__(self, backend: ReadingBackend, owner: str) -> None:
+    def __init__(self, backend: ReadingBackend, owner: str, live: LiveState) -> None:
         self._backend = backend
         self.owner = owner
+        self._live = live
 
     def persist(self, events: Sequence[SensorEvent]) -> PersistResult:
-        return persist(events, self._backend, self.owner)
+        return persist(events, self._backend, self.owner, self._live)
 
 
 def _fenced(
@@ -78,9 +86,12 @@ def _fenced(
         raise TransientError(f"{what}: {len(lost)} claims were taken over (e.g. {lost[0]})")
 
 
-def persist(events: Sequence[SensorEvent], backend: ReadingBackend, owner: str) -> PersistResult:
-    """Apply claim -> insert -> PERSISTED -> DONE to a batch. Raises `TransientError` when any
-    event is leased by another processor or loses its claim, so the whole batch is retried."""
+def persist(
+    events: Sequence[SensorEvent], backend: ReadingBackend, owner: str, live: LiveState
+) -> PersistResult:
+    """Apply claim -> insert -> PERSISTED -> Redis apply -> DONE to a batch. Raises
+    `TransientError` when any event is leased by another processor or loses its claim, or when
+    Redis is unavailable, so the whole batch is retried."""
     unique = {event.event_id: event for event in events}  # same id, same payload (ADR-0004)
     if not unique:
         return PersistResult()
@@ -114,6 +125,8 @@ def persist(events: Sequence[SensorEvent], backend: ReadingBackend, owner: str) 
     if documents:
         backend.insert(documents)
     _fenced(backend, "mark PERSISTED", ours, backend.mark_persisted(ours))
-    # Feature 8 applies the Redis live state here, between PERSISTED and DONE.
+    # Redis between PERSISTED and DONE (ADR-0002 step 4): a crash here leaves the events
+    # PERSISTED, and the retry's apply is a no-op for every event the markers already cover.
+    applied = live.apply([unique[i] for i in ours])
     _fenced(backend, "mark DONE", ours, backend.mark_done(ours))
-    return PersistResult(len(documents), len(present), len(already_done))
+    return PersistResult(len(documents), len(present), len(already_done), applied)

@@ -23,6 +23,7 @@ from pymongo.errors import (
     ServerSelectionTimeoutError,
     WTimeoutError,
 )
+from redis.exceptions import ConnectionError as RedisConnectionError
 
 PASSWORD = "s3cret-password-value"
 ENV = {"MONGO_ROOT_USERNAME": "iip_admin", "MONGO_ROOT_PASSWORD": PASSWORD}
@@ -65,6 +66,41 @@ def test_main_exits_1_on_missing_credentials_without_leaking_the_password(
     with caplog.at_level(logging.ERROR):
         assert cli.main([], {"MONGO_ROOT_PASSWORD": PASSWORD}) == 1
     assert "MONGO_ROOT_USERNAME not set" in caplog.text
+    assert PASSWORD not in caplog.text
+
+
+def test_main_exits_1_on_a_bad_redis_port(caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.ERROR):
+        assert cli.main([], {**ENV, "REDIS_PORT": "redis"}) == 1
+    assert "REDIS_PORT must be a port number" in caplog.text
+
+
+def test_main_exits_1_with_a_hint_when_redis_is_unreachable(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    closed: list[str] = []
+
+    class Closable:
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+        def close(self) -> None:
+            closed.append(self.name)
+
+    class DownRedis(Closable):
+        def ping(self) -> bool:
+            raise RedisConnectionError("Connection refused")
+
+    monkeypatch.setattr(cli, "make_producer", lambda _servers: object())
+    monkeypatch.setattr(cli, "check_topics", lambda *_args: None)
+    monkeypatch.setattr(cli, "make_client", lambda _settings: Closable("mongo"))
+    monkeypatch.setattr(cli, "check_mongo", lambda *_args: None)
+    monkeypatch.setattr(cli, "make_redis_client", lambda _settings: DownRedis("redis"))
+    with caplog.at_level(logging.ERROR):
+        assert cli.main([], ENV) == 1
+    assert "cannot reach Redis at 127.0.0.1:6379 (ConnectionError)" in caplog.text
+    assert "docker compose --profile core up -d" in caplog.text
+    assert closed == ["redis", "mongo"]
     assert PASSWORD not in caplog.text
 
 

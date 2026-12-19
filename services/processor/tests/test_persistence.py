@@ -2,8 +2,9 @@
 
 The fake follows the MongoDB backend's contract: a claim succeeds when the entry is new, or not
 DONE and either its lease expired or `owner` already holds it; marks are fenced on
-`{owner, token}`. A "crash" applies a step and then raises, as a process dying right after the
-write was acknowledged would.
+`{owner, token}`. It also stands in for the Redis live state: `apply` sets a per-event marker and
+counts each event at most once, as the Lua script does. A "crash" applies a step and then
+raises, as a process dying right after the write was acknowledged would.
 """
 
 import contextlib
@@ -40,10 +41,13 @@ class FakeBackend:
     now: float = 0.0
     ledger: dict[str, dict[str, Any]] = field(default_factory=dict)
     copies: list[dict[str, object]] = field(default_factory=list)
-    crash_after: str | None = None  # "claim", "insert", "persisted" or "done"
+    crash_after: str | None = None  # "claim", "insert", "persisted", "apply" or "done"
     lost_ack: bool = False  # insert applies, then reports a timeout
     before_insert: Callable[[], None] | None = None  # runs once, e.g. another processor
     calls: list[str] = field(default_factory=list)
+    markers: set[str] = field(default_factory=set)  # Redis `applied:reading:<id>`
+    total_events: int = 0  # Redis `dashboard:total_events`
+    redis_down: bool = False
 
     def _step(self, name: str) -> None:
         self.calls.append(name)
@@ -109,6 +113,16 @@ class FakeBackend:
         self._step("done")
         return matched
 
+    def apply(self, events: Sequence[ev.SensorEvent]) -> int:
+        if self.redis_down:
+            self.calls.append("apply")
+            raise lp.TransientError("apply Redis live state: Redis unavailable")
+        new = {e.event_id for e in events} - self.markers
+        self.markers |= new
+        self.total_events += len(new)
+        self._step("apply")
+        return len(new)
+
     def release(self, claims: Mapping[str, Claim]) -> None:
         self.calls.append("release")
         for i, claim in claims.items():
@@ -121,8 +135,10 @@ class FakeBackend:
         return [c for c in self.copies if c["event_id"] == event_id]
 
     def assert_all_done(self, events: Sequence[ev.SensorEvent], copies: int = 1) -> None:
+        assert self.total_events == len(self.markers)  # never counted twice
         for event in events:
             assert self.ledger[event.event_id]["state"] == DONE
+            assert event.event_id in self.markers
             found = self.copies_of(event.event_id)
             assert len(found) == copies
             payloads = [{k: v for k, v in c.items() if k != "token"} for c in found]
@@ -134,41 +150,44 @@ class FakeBackend:
 
 def test_fresh_batch_is_inserted_once_and_marked_done() -> None:
     backend = FakeBackend()
-    result = persist(EVENTS, backend, A)
+    result = persist(EVENTS, backend, A, backend)
 
-    assert result == lp.PersistResult(inserted=3)
-    assert backend.calls == ["claim", "insert", "persisted", "done"]  # no copy check when fresh
+    assert result == lp.PersistResult(inserted=3, applied=3)
+    # no copy check when fresh; Redis is applied between PERSISTED and DONE
+    assert backend.calls == ["claim", "insert", "persisted", "apply", "done"]
     backend.assert_all_done(EVENTS)
     assert all(backend.ledger[e.event_id]["persisted_token"] == 1 for e in EVENTS)
 
 
-@pytest.mark.parametrize("step", ["claim", "insert", "persisted", "done"])
+@pytest.mark.parametrize("step", ["claim", "insert", "persisted", "apply", "done"])
 def test_crash_after_each_step_then_another_processor_finishes(step: str) -> None:
     backend = FakeBackend(crash_after=step)
     with pytest.raises(CrashError):
-        persist(EVENTS, backend, A)
+        persist(EVENTS, backend, A, backend)
 
     if step == "done":  # DONE was written before the crash: redelivery skips everything
-        assert persist(EVENTS, backend, B) == lp.PersistResult(already_done=3)
+        assert persist(EVENTS, backend, B, backend) == lp.PersistResult(already_done=3)
     else:
         with pytest.raises(lp.TransientError, match="leased by another processor"):
-            persist(EVENTS, backend, B)  # A's lease is still live
+            persist(EVENTS, backend, B, backend)  # A's lease is still live
         backend.now += LEASE_S + 1
-        result = persist(EVENTS, backend, B)
-        copied = step in ("insert", "persisted")
+        result = persist(EVENTS, backend, B, backend)
+        copied = step in ("insert", "persisted", "apply")
         assert result == lp.PersistResult(
-            inserted=0 if copied else 3, skipped_existing=3 if copied else 0
+            inserted=0 if copied else 3,
+            skipped_existing=3 if copied else 0,
+            applied=0 if step == "apply" else 3,  # A's apply already counted them
         )
         assert all(backend.ledger[e.event_id]["token"] == 2 for e in EVENTS)
     backend.assert_all_done(EVENTS)
 
 
-@pytest.mark.parametrize("step", ["claim", "insert", "persisted", "done"])
+@pytest.mark.parametrize("step", ["claim", "insert", "persisted", "apply", "done"])
 def test_same_process_retry_after_a_failed_step_needs_no_lease_wait(step: str) -> None:
     backend = FakeBackend(crash_after=step)
     with pytest.raises(CrashError):
-        persist(EVENTS, backend, A)
-    result = persist(EVENTS, backend, A)
+        persist(EVENTS, backend, A, backend)
+    result = persist(EVENTS, backend, A, backend)
     assert result.inserted + result.skipped_existing + result.already_done == 3
     backend.assert_all_done(EVENTS)
 
@@ -176,10 +195,10 @@ def test_same_process_retry_after_a_failed_step_needs_no_lease_wait(step: str) -
 def test_lost_insert_ack_is_retried_without_a_second_copy() -> None:
     backend = FakeBackend(lost_ack=True)
     with pytest.raises(lp.TransientError, match="outcome unknown"):
-        persist(EVENTS, backend, A)
+        persist(EVENTS, backend, A, backend)
     assert all(backend.ledger[e.event_id]["state"] == CLAIMED for e in EVENTS)
 
-    assert persist(EVENTS, backend, A) == lp.PersistResult(skipped_existing=3)
+    assert persist(EVENTS, backend, A, backend) == lp.PersistResult(skipped_existing=3, applied=3)
     backend.assert_all_done(EVENTS)
 
 
@@ -188,18 +207,18 @@ def test_late_write_by_a_stale_owner_leaves_identical_copies_and_is_fenced() -> 
 
     def b_takes_over() -> None:  # A stalls past its lease; B claims and finishes first
         backend.now += LEASE_S + 1
-        assert persist(EVENTS, backend, B) == lp.PersistResult(inserted=3)
+        assert persist(EVENTS, backend, B, backend) == lp.PersistResult(inserted=3, applied=3)
 
     backend.before_insert = b_takes_over
     with pytest.raises(lp.TransientError, match="mark PERSISTED: 3 claims were taken over"):
-        persist(EVENTS, backend, A)
+        persist(EVENTS, backend, A, backend)
 
     backend.assert_all_done(EVENTS, copies=2)
     for event in EVENTS:
         assert sorted(int(str(c["token"])) for c in backend.copies_of(event.event_id)) == [1, 2]
         entry = backend.ledger[event.event_id]
         assert (entry["owner"], entry["persisted_token"]) == (B, 2)
-    assert persist(EVENTS, backend, A) == lp.PersistResult(already_done=3)
+    assert persist(EVENTS, backend, A, backend) == lp.PersistResult(already_done=3)
 
 
 def test_live_foreign_lease_blocks_the_batch_until_it_expires() -> None:
@@ -207,21 +226,21 @@ def test_live_foreign_lease_blocks_the_batch_until_it_expires() -> None:
     backend.claim([EVENTS[1].event_id], B)  # B holds one event and stalls
 
     with pytest.raises(lp.TransientError, match=f"by {B}"):
-        persist(EVENTS, backend, A)
+        persist(EVENTS, backend, A, backend)
     assert backend.copies == []
 
     backend.now += LEASE_S + 1
-    assert persist(EVENTS, backend, A) == lp.PersistResult(inserted=3)
+    assert persist(EVENTS, backend, A, backend) == lp.PersistResult(inserted=3, applied=3)
     backend.assert_all_done(EVENTS)
 
 
 def test_done_redelivery_writes_nothing() -> None:
     backend = FakeBackend()
-    persist(EVENTS, backend, A)
+    persist(EVENTS, backend, A, backend)
     backend.calls.clear()
     tokens = {i: e["token"] for i, e in backend.ledger.items()}
 
-    assert persist(EVENTS, backend, B) == lp.PersistResult(already_done=3)
+    assert persist(EVENTS, backend, B, backend) == lp.PersistResult(already_done=3)
     assert backend.calls == ["claim"]
     assert {i: e["token"] for i, e in backend.ledger.items()} == tokens
     backend.assert_all_done(EVENTS)
@@ -229,22 +248,24 @@ def test_done_redelivery_writes_nothing() -> None:
 
 def test_partly_done_batch_only_writes_the_rest() -> None:
     backend = FakeBackend()
-    persist(EVENTS[:1], backend, A)
-    assert persist(EVENTS, backend, A) == lp.PersistResult(inserted=2, already_done=1)
+    persist(EVENTS[:1], backend, A, backend)
+    assert persist(EVENTS, backend, A, backend) == lp.PersistResult(
+        inserted=2, already_done=1, applied=2
+    )
     backend.assert_all_done(EVENTS)
 
 
 def test_in_batch_duplicate_is_claimed_and_stored_once() -> None:
     backend = FakeBackend()
-    result = persist([EVENTS[0], EVENTS[0], EVENTS[1]], backend, A)
-    assert result == lp.PersistResult(inserted=2)
+    result = persist([EVENTS[0], EVENTS[0], EVENTS[1]], backend, A, backend)
+    assert result == lp.PersistResult(inserted=2, applied=2)
     backend.assert_all_done(EVENTS[:2])
     assert backend.ledger[EVENTS[0].event_id]["token"] == 1
 
 
 def test_empty_batch_touches_nothing() -> None:
     backend = FakeBackend()
-    assert persist([], backend, A) == lp.PersistResult()
+    assert persist([], backend, A, backend) == lp.PersistResult()
     assert backend.calls == []
 
 
@@ -254,12 +275,12 @@ def test_a_claim_result_without_the_id_is_retried() -> None:
             return {}
 
     with pytest.raises(lp.TransientError, match="no ledger entry"):
-        persist(EVENTS, Forgetful(), A)
+        persist(EVENTS, Forgetful(), A, Forgetful())
 
 
 def test_ledger_store_uses_its_owner() -> None:
     backend = FakeBackend()
-    LedgerStore(backend, A).persist(EVENTS)
+    LedgerStore(backend, A, backend).persist(EVENTS)
     assert {e["owner"] for e in backend.ledger.values()} == {A}
 
 
@@ -271,15 +292,16 @@ def test_split_batch_releases_own_claims_so_the_other_processor_finishes() -> No
     backend.claim([EVENTS[1].event_id], B)  # B holds one id of the batch
 
     with pytest.raises(lp.TransientError, match=f"by {B}"):
-        persist(EVENTS, backend, A)
+        persist(EVENTS, backend, A, backend)
     assert backend.calls[-1] == "release"
     assert all(
         backend.ledger[e.event_id]["lease_until"] < backend.now for e in (EVENTS[0], EVENTS[2])
     )
 
-    assert persist(EVENTS, backend, B) == lp.PersistResult(inserted=3)  # no lease wait
+    no_wait = persist(EVENTS, backend, B, backend)  # no lease wait
+    assert no_wait == lp.PersistResult(inserted=3, applied=3)
     backend.assert_all_done(EVENTS)
-    assert persist(EVENTS, backend, A) == lp.PersistResult(already_done=3)
+    assert persist(EVENTS, backend, A, backend) == lp.PersistResult(already_done=3)
 
 
 def test_two_processors_retrying_a_split_batch_make_progress() -> None:
@@ -292,7 +314,7 @@ def test_two_processors_retrying_a_split_batch_make_progress() -> None:
         for owner in (A, B):
             if owner not in done:
                 with contextlib.suppress(lp.TransientError):
-                    done[owner] = persist(EVENTS, backend, owner)
+                    done[owner] = persist(EVENTS, backend, owner, backend)
         backend.now += 30.0
         if len(done) == 2:
             break
@@ -311,10 +333,51 @@ def test_fencing_loss_releases_the_claims_still_held() -> None:
 
     backend.before_insert = b_takes_one
     with pytest.raises(lp.TransientError, match="mark PERSISTED: 1 claims were taken over"):
-        persist(EVENTS, backend, A)
+        persist(EVENTS, backend, A, backend)
     assert backend.calls[-1] == "release"
     for event in EVENTS[1:]:
         assert backend.ledger[event.event_id]["lease_until"] < backend.now
     # B finishes at once: its own id plus A's released ones (copies exist, so no re-insert).
-    assert persist(EVENTS, backend, B) == lp.PersistResult(skipped_existing=3)
+    assert persist(EVENTS, backend, B, backend) == lp.PersistResult(skipped_existing=3, applied=3)
     backend.assert_all_done(EVENTS)
+
+
+def test_redis_down_leaves_the_batch_persisted_but_not_done_until_a_retry() -> None:
+    backend = FakeBackend(redis_down=True)
+    with pytest.raises(lp.TransientError, match="Redis unavailable"):
+        persist(EVENTS, backend, A, backend)
+    assert backend.calls == ["claim", "insert", "persisted", "apply"]  # no DONE
+    assert all(backend.ledger[e.event_id]["state"] == PERSISTED for e in EVENTS)
+    assert backend.total_events == 0
+
+    backend.redis_down = False
+    assert persist(EVENTS, backend, A, backend) == lp.PersistResult(skipped_existing=3, applied=3)
+    backend.assert_all_done(EVENTS)
+    assert backend.total_events == 3
+
+
+def test_crash_between_apply_and_done_applies_once_on_retry() -> None:
+    backend = FakeBackend(crash_after="apply")
+    with pytest.raises(CrashError):
+        persist(EVENTS, backend, A, backend)
+    assert backend.total_events == 3
+    assert all(backend.ledger[e.event_id]["state"] == PERSISTED for e in EVENTS)
+
+    assert persist(EVENTS, backend, A, backend) == lp.PersistResult(skipped_existing=3)
+    backend.assert_all_done(EVENTS)
+    assert backend.total_events == 3  # the markers made the second apply a no-op
+
+
+def test_only_this_owners_not_done_events_are_applied() -> None:
+    backend = FakeBackend()
+    persist(EVENTS[:1], backend, A, backend)
+    applied: list[list[str]] = []
+    original = backend.apply
+
+    def spy(events: Sequence[ev.SensorEvent]) -> int:
+        applied.append([e.event_id for e in events])
+        return original(events)
+
+    backend.apply = spy  # type: ignore[method-assign]
+    persist([EVENTS[0], EVENTS[1], EVENTS[1], EVENTS[2]], backend, A, backend)
+    assert applied == [[EVENTS[1].event_id, EVENTS[2].event_id]]  # DONE and duplicates skipped

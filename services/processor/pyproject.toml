@@ -7,6 +7,7 @@ dependencies = [
     "confluent-kafka>=2.16.2",
     "iip-core",
     "pymongo>=4.20.3",
+    "redis>=8.2.1",
 ]
 
 [build-system]

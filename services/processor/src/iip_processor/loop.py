@@ -65,11 +65,13 @@ class DqWrite:
 
 @dataclass(frozen=True)
 class PersistResult:
-    """What one `persist` call did: new copies, takeovers that found a copy, events already DONE."""
+    """What one `persist` call did: new copies, takeovers that found a copy, events already DONE,
+    and events newly applied to the Redis live state."""
 
     inserted: int = 0
     skipped_existing: int = 0
     already_done: int = 0
+    applied: int = 0
 
 
 class Source(Protocol):
@@ -118,6 +120,7 @@ class Stats:
     stored: int = 0
     skipped_existing: int = 0
     already_done: int = 0
+    applied: int = 0
     dq_logged: int = 0
     retries: int = 0
 
@@ -125,7 +128,7 @@ class Stats:
         return (
             f"consumed={self.consumed} processed={self.processed} rejected={self.rejected} "
             f"stored={self.stored} skipped_existing={self.skipped_existing} "
-            f"already_done={self.already_done} dq_logged={self.dq_logged} "
+            f"already_done={self.already_done} applied={self.applied} dq_logged={self.dq_logged} "
             f"retries={self.retries} rate={rate:.0f} msg/s"
         )
 
@@ -218,6 +221,7 @@ class Processor:
         self.stats.stored += result.inserted
         self.stats.skipped_existing += result.skipped_existing
         self.stats.already_done += result.already_done
+        self.stats.applied += result.applied
         return True
 
     def _route(self, message: Inbound) -> tuple[_Output, SensorEvent | None]:

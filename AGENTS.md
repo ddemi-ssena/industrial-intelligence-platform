@@ -102,11 +102,11 @@ Run Python commands from the repo root and frontend commands from `frontend/`.
   (`--speed N|max`, `--interval S`, `--start/--end`, `--limit`; see `--help`;
   needs the core profile and the Parquet)
 - Run the processor: `uv run --env-file .env iip-processor` (consumes `sensor.raw`
-  and `sensor.dlq`; writes MongoDB `sensor_readings` and `ingest_ledger`, then
-  `sensor.processed`, `sensor.dlq` and `data_quality_logs`; needs the core profile and
-  `.env`)
-- MongoDB live adapter tests: `uv run --env-file .env pytest services/processor`
-  (throwaway `iip_test_*` databases; skipped without `.env`)
+  and `sensor.dlq`; writes MongoDB `sensor_readings` and `ingest_ledger`, the Redis live state
+  (`docs/redis.md`), then `sensor.processed`, `sensor.dlq` and `data_quality_logs`; needs the
+  core profile and `.env`)
+- MongoDB and Redis live adapter tests: `uv run --env-file .env pytest services/processor`
+  (throwaway `iip_test_*` databases and Redis database 15; skipped without `.env`)
 - Reconcile `sensor_readings`: `uv run --env-file .env iip-reconcile` (read-only report of
   duplicate copies and DONE entries without a copy; `--repair` deletes non-canonical copies of
   identical groups; exit 3 means a human must look; see `docs/mongodb.md`)
