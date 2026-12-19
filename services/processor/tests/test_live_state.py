@@ -1,0 +1,98 @@
+from dataclasses import replace
+
+import pytest
+from iip_processor import cli_live_state
+from iip_processor import live_state as ls
+
+M = "METROPT_COMPRESSOR_01"
+OLD = {"event_id": "mp3-a", "timestamp": "T1", "ts_ms": "1000", "TP2": "1.5"}
+NEW = {"event_id": "mp3-b", "timestamp": "T2", "ts_ms": "2000", "TP2": "2.5"}
+AHEAD = {**NEW, "event_id": "mp3-z", "ts_ms": "3000"}
+
+
+def _redis(total: str, latest: ls.Hash | None = NEW) -> ls.Snapshot:
+    return ls.Snapshot(1, total, {M: latest})
+
+
+IDLE = ls.Expected(done=5, entries=5, not_done=(), newest_ms={M: 2000}, latest={M: NEW})
+# Two events in flight: the newest reading is stored but not DONE yet.
+BUSY = ls.Expected(5, 7, ("mp3-b", "mp3-c"), {M: 2000}, {M: OLD})
+EMPTY = ls.Expected(0, 0, (), {}, {})
+NO_STATE = ls.Snapshot(1, "none", {})
+
+
+def _drift(redis: ls.Snapshot, expected: ls.Expected = IDLE) -> list[str]:
+    return ls.compare(redis, expected, redis)
+
+
+def test_a_matching_state_has_no_drift() -> None:
+    assert _drift(_redis("string:5")) == []
+    assert _drift(NO_STATE, EMPTY) == []
+
+
+@pytest.mark.parametrize(
+    ("redis", "expected_text"),
+    [
+        (_redis("string:6"), "total_events 6 is above the 5 events"),
+        (_redis("string:4"), "total_events 4 is below the 5 DONE events"),
+        (_redis("none"), "total_events 0 is below"),
+        (_redis("string:five"), "total_events is not an integer"),
+        (_redis("hash"), "total_events is not an integer (hash)"),
+        (_redis("string:5", OLD), "is T1, older than the newest DONE reading T2"),
+        (replace(_redis("string:5"), latest={}), f"latest_reading of {M} is missing"),
+        (_redis("string:5", AHEAD), "newer than any stored reading"),
+        (_redis("string:5", {**NEW, "TP2": "9"}), "differs from MongoDB in TP2"),
+        (_redis("string:5", {**NEW, "extra": "1"}), "differs from MongoDB in extra"),
+        (_redis("string:5", {**NEW, "event_id": "garbage"}), "differs from MongoDB in event_id"),
+        (
+            _redis("string:5", {**NEW, "event_id": "garbage", "TP2": "9"}),
+            "differs from MongoDB in TP2, event_id",
+        ),
+        (
+            _redis("string:5", {k: v for k, v in NEW.items() if k != "event_id"}),
+            "differs from MongoDB in event_id",
+        ),
+        (
+            _redis("string:5", {"ts_ms": NEW["ts_ms"]}),
+            "differs from MongoDB in TP2, event_id, timestamp",
+        ),
+        (_redis("string:5", {**NEW, "ts_ms": "x"}), "is unreadable"),
+        (_redis("string:5", None), "is unreadable"),
+    ],
+)
+def test_each_kind_of_drift_is_one_line(redis: ls.Snapshot, expected_text: str) -> None:
+    [line] = _drift(redis)
+    assert expected_text in line
+
+
+def test_a_machine_mongodb_does_not_know_is_drift() -> None:
+    redis = ls.Snapshot(1, "string:5", {M: NEW, "GHOST": OLD})
+    [line] = _drift(redis)
+    assert line.startswith("latest_reading of GHOST") and "newer than any stored" in line
+
+
+@pytest.mark.parametrize("total", ["string:5", "string:6", "string:7"])
+@pytest.mark.parametrize("latest", [OLD, NEW])
+def test_events_in_flight_are_not_drift(total: str, latest: ls.Hash) -> None:
+    assert _drift(_redis(total, latest), BUSY) == []
+
+
+@pytest.mark.parametrize("total", ["string:4", "string:8"])
+def test_drift_beyond_the_events_in_flight_is_reported(total: str) -> None:
+    assert len(_drift(_redis(total), BUSY)) == 1
+
+
+def test_a_processor_that_advances_during_the_check_is_not_drift() -> None:
+    later = {**NEW, "event_id": "mp3-d", "ts_ms": "9000"}
+    assert ls.compare(_redis("string:3", OLD), IDLE, _redis("string:900", later)) == []
+
+
+def test_cli_needs_settings_and_never_shows_the_password(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    secret = "s3cret-password"
+    assert cli_live_state.main([], {"MONGO_ROOT_PASSWORD": secret}) == 1
+    env = {"MONGO_ROOT_USERNAME": "u", "MONGO_ROOT_PASSWORD": secret, "REDIS_PORT": "x"}
+    assert cli_live_state.main([], env) == 1
+    assert "MONGO_ROOT_USERNAME not set" in caplog.text and "REDIS_PORT" in caplog.text
+    assert secret not in caplog.text

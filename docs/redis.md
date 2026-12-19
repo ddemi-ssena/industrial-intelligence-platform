@@ -16,8 +16,8 @@ DONE in the ledger protocol ([ADR-0002](adr/0002-idempotent-timeseries-persisten
 
 ## Keys
 
-`<n>` is the state version read from `state:version`. When that key is missing the version is 1;
-the processor never writes it (the rebuild, feature 8b, does).
+`<n>` is the state version read from `state:version`. When that key is missing the version is 1.
+Only the rebuild writes it; the processor never does.
 
 | Key | Type | Written | TTL |
 |---|---|---|---|
@@ -81,10 +81,60 @@ instead.
 | Redis full (`OOM` under `noeviction`) | Retryable, logged as "Redis is full". The batch waits until memory is freed. |
 | Any other Redis error (e.g. a script error, a bad `state:version`) | Fatal. The processor stops without committing. |
 
-**Known gaps:**
+## Drift check and rebuild
 
-- An event that stays PERSISTED-not-DONE for longer than the 24 h marker TTL would be counted
-  again on its retry.
-- Readings that were DONE before the live state existed are not counted.
+Redis can still end up wrong:
 
-The rebuild and drift check (feature 8b) handle both.
+- an event that stays PERSISTED-not-DONE for longer than the 24 h marker TTL is counted again on
+  its retry;
+- readings that were DONE before the live state existed are not counted;
+- a Redis crash can lose about the last second of applies (`appendfsync everysec`) whose events
+  are already DONE;
+- someone flushes Redis or edits a key.
+
+`iip-live-state` finds all of these, and `--rebuild` repairs them. Nothing runs either of them
+automatically yet.
+
+```bash
+uv run --env-file .env iip-live-state             # compare only; changes nothing
+uv run --env-file .env iip-live-state --rebuild   # stop iip-processor first
+```
+
+| Exit code | Meaning |
+|---|---|
+| 0 | Redis matches MongoDB (after the rebuild, with `--rebuild`) |
+| 1 | Error, or the rebuild was refused |
+| 3 | Drift: one `drift: ...` line per problem |
+
+**What Redis should hold.** The state covers exactly the events whose `ingest_ledger` entry is
+DONE. Any other event is still to be retried, and that retry applies it.
+
+- `total_events` is the number of DONE entries.
+- `latest_reading` is the newest DONE reading of each machine, from its canonical copy (lowest
+  `token`, then lowest `_id`).
+- `status` and `last_update` are not checked, because MongoDB cannot confirm them.
+- Whether DONE entries really have a copy is `iip-reconcile`'s job
+  ([mongodb.md](mongodb.md#reconciliation)).
+
+**Drift check.** It is safe while the processor runs. It reads Redis, then MongoDB, then Redis
+again, and reports drift only when events in flight cannot explain the difference: the counter
+must lie between the number of DONE entries and the number of all entries. With the processor
+stopped and every entry DONE, the comparison is exact.
+
+**Rebuild.** It computes the state from MongoDB, then one Lua script does everything at once:
+
+1. It changes nothing if `state:version` or `total_events` moved since the rebuild started.
+2. It writes the keys of version `n+1`. `last_update` is copied from the old version when it
+   exists. `status` is left out: the machine is `offline` until the next applied reading.
+3. It deletes the markers of events that are not DONE, so their retry counts them exactly once.
+4. It sets `state:version` to `n+1` and gives the old version's keys a 60 s TTL.
+
+Nothing is published on `live:events`. A subscriber sees the new total with the next delta, or
+by reading the keys.
+
+**The processor must be stopped.** The rebuild refuses to run while a client named
+`iip-processor` is connected to the same Redis database, checking at the start and again just
+before the switch. Two cases get past that check: an idle processor whose Redis connection was
+dropped, and one that starts in the last moment before the switch. The script still refuses if
+either has applied a new event by then. If the rebuild reports an unknown outcome (a timeout
+during the switch), run the check; rebuilding again is safe.

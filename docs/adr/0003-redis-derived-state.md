@@ -17,13 +17,14 @@ The dashboard needs fast access to the latest reading, current health status, co
   4. refreshes the status key's heartbeat TTL;
   5. publishes a delta on the `live:events` pub/sub channel.
 - **Status is a heartbeat** (decided 2026-12-18, feature 8a). Every applied reading sets `machine:<id>:status` to `online` with a 60 s TTL; an absent key means `offline`. Health levels (healthy, warning, failing) are not defined yet: they need anomalies (feature 19) and failure records (feature 9).
-- **Versioned keys.** Every derived key lives under `v{n}:`, where `n` is read from `state:version` (missing means 1). The apply script only reads the pointer; the rebuild (feature 8b) writes the next version and switches it. Markers are not versioned.
+- **Versioned keys.** Every derived key lives under `v{n}:`, where `n` is read from `state:version` (missing means 1). The apply script only reads the pointer; the rebuild (`iip-live-state --rebuild`) writes the next version and switches it. Markers are not versioned.
 - **Marker TTL (24 h)** only needs to cover the window between the Redis apply and the ledger reaching `DONE` (ADR-0002). Worst case is ~100–170 MB during a full backfill; backfill mode may shorten it.
 - **`maxmemory 512mb` with `noeviction`.** When full, Redis rejects writes instead of silently evicting keys. Evicting idempotency markers would break duplicate protection.
 - **Redis unavailable:** the processor pauses the partition without committing offsets. The API falls back to MongoDB aggregations and reports `redis: degraded`.
 - **Rebuild:**
-  - With the processor stopped, a script computes state from MongoDB into versioned keys `v{n}:*`, then atomically switches the pointer key `state:version`.
-  - A periodic drift check compares Redis with MongoDB and only *alerts*.
+  - With the processor stopped, `iip-live-state --rebuild` (feature 8b) computes the state from MongoDB. One Lua script then writes the next `v{n}:*` keys and switches the pointer key `state:version`, so a partial state is never visible.
+  - The state covers exactly the DONE ledger entries. The same script deletes the markers of all other entries, so their retry counts each of them once.
+  - A drift check (`iip-live-state`) compares Redis with MongoDB and only *alerts* (exit code 3). It tolerates a running processor and is meant to run periodically; until a scheduler exists it is run by hand.
 
 ## Consequences
 

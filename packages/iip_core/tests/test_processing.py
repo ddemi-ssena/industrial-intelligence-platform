@@ -388,3 +388,22 @@ def test_live_state_rejects_naive_or_non_utc_timestamps(ts: datetime) -> None:
         pr.live_fields(event)
     with pytest.raises(ValueError):
         pr.live_delta(event)
+
+
+def test_live_fields_from_a_stored_reading_match_the_applied_hash() -> None:
+    outcome = pr.process_raw(KEY, _raw(Oil_temperature=53.60000000000001))
+    assert outcome.event is not None
+    doc = pr.reading_document(outcome.event, 1)
+    assert pr.live_fields_from_reading(doc) == pr.live_fields(outcome.event)
+    assert pr.live_fields_from_reading(doc)["Oil_temperature"] == "53.60000000000001"
+    assert pr.live_fields_from_reading({**doc, "processing_version": "0"})[
+        "processing_version"
+    ] == ("0")
+
+
+def test_live_fields_from_a_stored_reading_reject_a_naive_timestamp() -> None:
+    outcome = pr.process_raw(KEY, _raw())
+    assert outcome.event is not None
+    doc = pr.reading_document(outcome.event, 1)
+    with pytest.raises(ValueError):
+        pr.live_fields_from_reading({**doc, "timestamp": datetime(2020, 2, 1)})

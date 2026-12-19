@@ -57,6 +57,7 @@ uv run iip-producer --help                     # --interval, --start/--end, --li
 # publish sensor.processed, route rejects to sensor.dlq and log them in data_quality_logs
 uv run --env-file .env iip-processor           # Ctrl+C stops after the current batch
 uv run --env-file .env iip-reconcile           # duplicate check (read-only; --repair to fix)
+uv run --env-file .env iip-live-state          # Redis vs MongoDB (read-only; --rebuild to fix)
 docker compose --profile core down
 ```
 

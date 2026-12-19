@@ -10,7 +10,7 @@ import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Final
+from typing import Any, Final
 
 from iip_core.events import (
     ANALOG_SENSORS,
@@ -128,14 +128,26 @@ def _utc_ms(ts: datetime) -> int:
 def live_fields(event: SensorEvent) -> dict[str, str]:
     """The Redis `latest_reading` hash for one event (docs/redis.md): every value a string,
     analogs as `repr(float)` and digitals as `0`/`1`, plus `ts_ms` for the newer-only check."""
+    return _hash_fields(event.event_id, event.timestamp, PROCESSING_VERSION, event.sensor_data)
+
+
+def live_fields_from_reading(doc: Mapping[str, Any]) -> dict[str, str]:
+    """The same hash built from a stored `sensor_readings` document, for the Redis rebuild and
+    drift check. It keeps the `processing_version` that was stored."""
+    return _hash_fields(doc["event_id"], doc["timestamp"], doc["processing_version"], doc)
+
+
+def _hash_fields(
+    ident: str, timestamp: datetime, version: str, sensors: Mapping[str, Any]
+) -> dict[str, str]:
     fields = {
-        "event_id": event.event_id,
-        "timestamp": wire_timestamp(event.timestamp),
-        "ts_ms": str(_utc_ms(event.timestamp)),
-        "processing_version": PROCESSING_VERSION,
+        "event_id": ident,
+        "timestamp": wire_timestamp(timestamp),
+        "ts_ms": str(_utc_ms(timestamp)),
+        "processing_version": version,
     }
-    fields.update({name: repr(float(event.sensor_data[name])) for name in ANALOG_SENSORS})
-    fields.update({name: str(int(event.sensor_data[name])) for name in DIGITAL_SENSORS})
+    fields.update({name: repr(float(sensors[name])) for name in ANALOG_SENSORS})
+    fields.update({name: str(int(sensors[name])) for name in DIGITAL_SENSORS})
     return fields
 
 

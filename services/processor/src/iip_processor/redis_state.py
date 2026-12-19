@@ -20,6 +20,7 @@ from iip_processor.loop import FatalError, TransientError
 HOST: Final = "127.0.0.1"  # compose binds Redis to 127.0.0.1; "localhost" tries IPv6 first (2 s)
 DEFAULT_PORT: Final = 6379
 SOCKET_TIMEOUT_S: Final = 5.0
+PROCESSOR_CLIENT: Final = "iip-processor"  # the rebuild refuses to run while it is connected
 MARKER_TTL_S: Final = 86_400  # covers apply -> DONE (ADR-0003)
 STATUS_TTL_S: Final = 60  # heartbeat: an absent status key means offline
 CHANNEL: Final = "live:events"
@@ -74,14 +75,14 @@ def settings_from_env(env: Mapping[str, str]) -> RedisSettings:
     return RedisSettings(int(port_text))
 
 
-def make_client(settings: RedisSettings) -> Redis:
+def make_client(settings: RedisSettings, client_name: str = PROCESSOR_CLIENT) -> Redis:
     return Redis(
         host=HOST,
         port=settings.port,
         db=settings.db,
         socket_timeout=SOCKET_TIMEOUT_S,
         socket_connect_timeout=SOCKET_TIMEOUT_S,
-        client_name="iip-processor",
+        client_name=client_name,
         # No hidden client retries: an outage must surface as `TransientError`, so the loop's
         # backoff (which counts retries and honours Ctrl+C) is the only retry policy.
         retry=Retry(NoBackoff(), 0),
