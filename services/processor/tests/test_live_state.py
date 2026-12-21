@@ -96,3 +96,30 @@ def test_cli_needs_settings_and_never_shows_the_password(
     assert cli_live_state.main([], env) == 1
     assert "MONGO_ROOT_USERNAME not set" in caplog.text and "REDIS_PORT" in caplog.text
     assert secret not in caplog.text
+
+
+class _Lookup:
+    """A readings collection whose `event_id` lookup returns `found`."""
+
+    def __init__(self, *found: dict[str, object]) -> None:
+        self.found = list(found)
+
+    def find(self, _filter: object) -> list[dict[str, object]]:
+        return self.found
+
+
+def _copy(id_: int, token: int) -> dict[str, object]:
+    return {"_id": id_, "token": token, "event_id": "mp3-b"}
+
+
+def test_an_empty_lookup_falls_back_to_the_copy_already_seen() -> None:
+    seen = _copy(5, 1)
+    assert ls._canonical(_Lookup(), "mp3-b", [seen]) is seen  # type: ignore[arg-type]
+
+
+def test_the_lowest_token_wins_across_seen_and_looked_up_copies() -> None:
+    lower = _copy(9, 1)
+    lookup = _Lookup(_copy(5, 2), lower)
+    assert ls._canonical(lookup, "mp3-b", [_copy(5, 2)]) is lower  # type: ignore[arg-type]
+    tie = _Lookup(_copy(3, 1))
+    assert ls._canonical(tie, "mp3-b", [_copy(5, 1)])["_id"] == 3  # type: ignore[arg-type]

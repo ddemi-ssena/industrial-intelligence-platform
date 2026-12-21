@@ -87,7 +87,8 @@ def read_expected(ledger: Collection[Document], readings: Collection[Document]) 
             done = {e["_id"] for e in ledger.find({"_id": {"$in": ids}, "state": DONE})}
             found = next((doc["event_id"] for doc in chunk if doc["event_id"] in done), None)
             if found is not None:
-                latest[machine] = live_fields_from_reading(_canonical(readings, found))
+                seen = [doc for doc in chunk if doc["event_id"] == found]
+                latest[machine] = live_fields_from_reading(_canonical(readings, found, seen))
                 break
     return Expected(
         done=ledger.count_documents({"state": DONE}),
@@ -98,14 +99,19 @@ def read_expected(ledger: Collection[Document], readings: Collection[Document]) 
     )
 
 
-def _canonical(readings: Collection[Document], event_id: str) -> Document:
-    """The copy readers use: the lowest token, then the lowest `_id` (ADR-0002)."""
+def _canonical(readings: Collection[Document], event_id: str, seen: Sequence[Document]) -> Document:
+    """The copy readers use: the lowest token, then the lowest `_id` (ADR-0002).
+
+    `seen` holds the copies the sorted cursor already returned. While the processor inserts,
+    the lookup by `event_id` can come back empty (F-15), so it only adds copies to them.
+    """
 
     def order(doc: Document) -> tuple[int, Any]:
         copy = copy_from_document(doc)
         return copy.token, copy.id
 
-    return min(readings.find({"event_id": event_id}), key=order)
+    copies = {doc["_id"]: doc for doc in [*seen, *readings.find({"event_id": event_id})]}
+    return min(copies.values(), key=order)
 
 
 # ------------------------------------------------------------------ Redis
