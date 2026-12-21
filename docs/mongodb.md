@@ -166,7 +166,7 @@ another CSV):
   | Exit code | Meaning |
   |---|---|
   | 0 | Every record is stored; none is stale |
-  | 1 | Error: settings, MongoDB, a missing or invalid file, or a validator rejection |
+  | 1 | Error: settings, MongoDB, a missing or invalid file (including repeated row numbers), or a validator rejection |
   | 3 | Stale failure records need a human |
 
 ## data_quality_logs (regular collection)

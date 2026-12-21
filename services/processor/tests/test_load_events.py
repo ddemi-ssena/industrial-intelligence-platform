@@ -76,6 +76,12 @@ def test_load_replaces_a_changed_record_and_reports_stale_ones_without_deleting(
         (HEADER + "1,#1,2020-04-18 00:00:00,2020-04-17 00:00:00,Air leak,High stress,\n", "end"),
         (HEADER + "1,#1,2020-04-18,2020-04-19 00:00:00,Air leak,High stress,\n", "invalid value"),
         (HEADER + "1,#1,2020-04-18 00:00:00,2020-04-19 00:00:00,--,High stress,\n", "normalise"),
+        (
+            HEADER
+            + "1,#1,2020-04-18 00:00:00,2020-04-19 00:00:00,Air leak,High stress,A\n"
+            + "1,#2,2020-05-18 00:00:00,2020-05-19 00:00:00,Air leak,High stress,B\n",
+            "repeated row numbers: 1",
+        ),
     ],
 )
 def test_a_missing_or_invalid_file_exits_1_without_a_traceback(

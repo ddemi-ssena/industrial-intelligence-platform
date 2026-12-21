@@ -10,6 +10,7 @@ failure records that are no longer in the file are reported as stale. Run with
 import argparse
 import logging
 import os
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -37,7 +38,7 @@ log = logging.getLogger("iip_load_events")
 def read_records(path: Path, machine_id: str = DEFAULT_MACHINE_ID) -> list[Document]:
     """The failure documents for every row of the file. Raises `SchemaError` or `ValueError`."""
     frame = load_failure_intervals(path)
-    return [
+    records = [
         failure_event(
             row=int(r["row"]),
             source_nr=str(r["source_nr"]),
@@ -51,6 +52,13 @@ def read_records(path: Path, machine_id: str = DEFAULT_MACHINE_ID) -> list[Docum
         )
         for r in frame.to_dict("records")
     ]
+    # Two rows with one row number share an `_id`; storing both would silently keep only one.
+    counts = Counter(int(row) for row in frame["row"])
+    repeated = sorted(row for row, count in counts.items() if count > 1)
+    if repeated:
+        rows = ", ".join(map(str, repeated))
+        raise ValueError(f"{path.name}: repeated row numbers: {rows}")
+    return records
 
 
 @dataclass(frozen=True)
