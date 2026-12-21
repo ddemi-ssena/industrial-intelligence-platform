@@ -211,6 +211,7 @@ source = { editable = "services/processor" }
 dependencies = [
     { name = "confluent-kafka" },
     { name = "iip-core" },
+    { name = "iip-dataset" },
     { name = "pymongo" },
     { name = "redis" },
 ]
@@ -219,6 +220,7 @@ dependencies = [
 requires-dist = [
     { name = "confluent-kafka", specifier = ">=2.16.2" },
     { name = "iip-core", editable = "packages/iip_core" },
+    { name = "iip-dataset", editable = "packages/iip_dataset" },
     { name = "pymongo", specifier = ">=4.20.3" },
     { name = "redis", specifier = ">=8.2.1" },
 ]

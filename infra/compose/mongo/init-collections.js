@@ -80,6 +80,41 @@ const DQ_SCHEMA = {
   ],
 };
 
+// Failure records loaded from data/reference/failure_intervals.csv by `iip-load-events`
+// (iip_core.machine_events, docs/mongodb.md). Only `failure` exists so far; feature 19 adds
+// `anomaly` records and must widen this validator (for example a `oneOf` per event type).
+const MACHINE_EVENTS_SCHEMA = {
+  bsonType: "object",
+  required: [
+    "_id", "machine_id", "event_type", "timestamp", "start", "end", "failure_type", "severity",
+    "source",
+  ],
+  additionalProperties: false,
+  properties: {
+    _id: { bsonType: "string", pattern: "^failure:.+:[1-9][0-9]*$" },
+    machine_id: { bsonType: "string", minLength: 1 },
+    event_type: { enum: ["failure"] },
+    timestamp: { bsonType: "date" },
+    start: { bsonType: "date" },
+    end: { bsonType: "date" },
+    failure_type: { bsonType: "string", pattern: "^[a-z0-9_]+$" },
+    severity: { bsonType: "string", pattern: "^[a-z0-9_]+$" },
+    source: {
+      bsonType: "object",
+      required: ["file", "row", "source_nr", "failure", "severity", "report"],
+      additionalProperties: false,
+      properties: {
+        file: { bsonType: "string" },
+        row: { bsonType: "int", minimum: 1 },
+        source_nr: { bsonType: "string" },
+        failure: { bsonType: "string" },
+        severity: { bsonType: "string" },
+        report: { bsonType: "string" },
+      },
+    },
+  },
+};
+
 const COLLECTIONS = [
   {
     name: "sensor_readings",
@@ -98,6 +133,11 @@ const COLLECTIONS = [
       { key: { logged_at: -1 }, name: "logged_at_desc" },
       { key: { event_id: 1 }, name: "event_id_1" },
     ],
+  },
+  {
+    name: "machine_events",
+    schema: MACHINE_EVENTS_SCHEMA,
+    indexes: [{ key: { machine_id: 1, timestamp: -1 }, name: "machine_time_desc" }],
   },
 ];
 

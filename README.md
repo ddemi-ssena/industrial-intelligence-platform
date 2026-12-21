@@ -58,6 +58,7 @@ uv run iip-producer --help                     # --interval, --start/--end, --li
 uv run --env-file .env iip-processor           # Ctrl+C stops after the current batch
 uv run --env-file .env iip-reconcile           # duplicate check (read-only; --repair to fix)
 uv run --env-file .env iip-live-state          # Redis vs MongoDB (read-only; --rebuild to fix)
+uv run --env-file .env iip-load-events         # failure intervals into machine_events
 docker compose --profile core down
 ```
 

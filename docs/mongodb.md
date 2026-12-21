@@ -131,6 +131,44 @@ read-only unless `--repair` is given.
   | 1 | Error |
   | 3 | A conflict group or a DONE entry without a copy needs a human |
 
+## machine_events (regular collection)
+
+Machine-level events. So far it holds only the four documented failure intervals, loaded by
+`iip-load-events` from [`data/reference/failure_intervals.csv`](../data/reference/failure_intervals.csv).
+Anomaly records arrive with the online scorer (feature 19), which widens the validator.
+
+| field | type | notes |
+|---|---|---|
+| `_id` | string `failure:<machine_id>:<row>` | deterministic, so loading again is safe |
+| `machine_id` | string | `METROPT_COMPRESSOR_01`; the file names no machine |
+| `event_type` | `failure` | the only type so far |
+| `timestamp` | date | equal to `start`, for time-ordered queries across event types |
+| `start`, `end` | date | the interval; the file gives no timezone, so it is read as UTC like the readings ([ADR-0004](adr/0004-event-identity.md)); `end > start` |
+| `failure_type`, `severity` | string `^[a-z0-9_]+$` | normalised: `Air leak` and `Air Leak` both become `air_leak`, `High stress` becomes `high_stress` |
+| `source` | `{file, row, source_nr, failure, severity, report}` | the file's values exactly as written; `row` is an int |
+
+- **Maintenance notes stay text.** `source.report` holds notes such as "Maintenance on 8Jun at
+  16:00" verbatim; they are not separate events. They have no year, and row 2 names a
+  maintenance date (30 Apr) before its failure (29 May).
+- **Validator.** Every field above is required and no other is allowed.
+- **Index:** `machine_time_desc` `{machine_id: 1, timestamp: -1}`.
+
+**Loading.** `uv run --env-file .env iip-load-events` (from the repository root; `--file` picks
+another CSV):
+
+- It reads the file with `iip_dataset.reference.load_failure_intervals` and upserts each record
+  by `_id`. A record that equals the stored one is not written, so a repeat run reports
+  `unchanged=4`.
+- It never deletes. A failure record whose `_id` is not in the file is reported as `stale`.
+- **Output:** one `summary: database=... file=... records=4 inserted=N updated=N unchanged=N
+  stale=N` line, then one `stale: <_id>` line per stale record.
+
+  | Exit code | Meaning |
+  |---|---|
+  | 0 | Every record is stored; none is stale |
+  | 1 | Error: settings, MongoDB, a missing or invalid file, or a validator rejection |
+  | 3 | Stale failure records need a human |
+
 ## data_quality_logs (regular collection)
 
 One document per distinct DLQ record. The fields are described in

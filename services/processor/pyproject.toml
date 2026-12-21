@@ -6,6 +6,7 @@ requires-python = ">=3.12,<3.13"
 dependencies = [
     "confluent-kafka>=2.16.2",
     "iip-core",
+    "iip-dataset",
     "pymongo>=4.20.3",
     "redis>=8.2.1",
 ]
@@ -16,9 +17,11 @@ build-backend = "uv_build"
 
 [tool.uv.sources]
 iip-core = { workspace = true }
+iip-dataset = { workspace = true }
 
 
 [project.scripts]
 iip-processor = "iip_processor.cli:main"
 iip-reconcile = "iip_processor.cli_reconcile:main"
 iip-live-state = "iip_processor.cli_live_state:main"
+iip-load-events = "iip_processor.cli_load_events:main"

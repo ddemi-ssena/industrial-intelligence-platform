@@ -110,6 +110,9 @@ Run Python commands from the repo root and frontend commands from `frontend/`.
 - Reconcile `sensor_readings`: `uv run --env-file .env iip-reconcile` (read-only report of
   duplicate copies and DONE entries without a copy; `--repair` deletes non-canonical copies of
   identical groups; exit 3 means a human must look; see `docs/mongodb.md`)
+- Load the documented failure intervals: `uv run --env-file .env iip-load-events` (upserts them
+  into MongoDB `machine_events`; never deletes; exit 3 means records no longer in the file; see
+  `docs/mongodb.md`)
 - Check the Redis live state: `uv run --env-file .env iip-live-state` (read-only comparison with
   MongoDB; exit 3 means drift; `--rebuild` recomputes it from MongoDB and needs the processor
   stopped; see `docs/redis.md`)
