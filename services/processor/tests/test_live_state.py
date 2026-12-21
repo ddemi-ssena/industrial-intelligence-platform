@@ -123,3 +123,17 @@ def test_the_lowest_token_wins_across_seen_and_looked_up_copies() -> None:
     assert ls._canonical(lookup, "mp3-b", [_copy(5, 2)]) is lower  # type: ignore[arg-type]
     tie = _Lookup(_copy(3, 1))
     assert ls._canonical(tie, "mp3-b", [_copy(5, 1)])["_id"] == 3  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    "text", ["073306", "-0", "+5", " 5", "1" * 4_301, "9223372036854775808", "-9223372036854775809"]
+)
+def test_values_redis_cannot_increment_are_not_integers(text: str) -> None:
+    assert ls._integer(text) is None
+    [line] = _drift(_redis(f"string:{text}"))
+    assert "total_events is not an integer" in line
+
+
+@pytest.mark.parametrize("text", ["0", "-5", "9223372036854775807", "-9223372036854775808"])
+def test_redis_integers_parse(text: str) -> None:
+    assert ls._integer(text) == int(text)

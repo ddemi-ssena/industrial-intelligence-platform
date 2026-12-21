@@ -242,6 +242,20 @@ def test_rebuild_repairs_keys_of_the_wrong_type(db: Database[Doc], redis: Redis)
     assert not redis.exists("v2:dashboard:last_update")
 
 
+@pytest.mark.parametrize("total", [b"02", b"\xff\xfe"])
+def test_rebuild_repairs_a_total_redis_cannot_increment(
+    db: Database[Doc], redis: Redis, total: bytes
+) -> None:
+    _store(db, [E1, E2])
+    rs.RedisLiveState(redis).apply([E1, E2])
+    redis.set("v1:dashboard:total_events", total)
+    assert any("not an integer" in d for d in ls.check(redis, _load(db)).drift)
+    ls.rebuild(redis, TEST_DB, _load(db))
+    assert redis.get("state:version") == b"2"
+    assert redis.get("v2:dashboard:total_events") == b"2"
+    assert ls.check(redis, _load(db)).drift == ()
+
+
 def test_rebuild_of_an_empty_database(db: Database[Doc], redis: Redis) -> None:
     ls.rebuild(redis, TEST_DB, _load(db))
     assert redis.get("v2:dashboard:total_events") == b"0"

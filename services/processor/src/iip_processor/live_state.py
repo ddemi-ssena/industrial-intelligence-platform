@@ -5,6 +5,7 @@ processor (its offset is not committed), and that retry applies it to Redis. The
 read-only and tolerates a running processor; the rebuild needs the processor stopped.
 """
 
+import hashlib
 import json
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -40,9 +41,16 @@ local function value(key)
   if kind == 'string' then return 'string:' .. redis.call('GET', key) end
   return kind
 end
+-- The baseline compares the SHA-1 of the raw bytes, so any value, even one that is not UTF-8,
+-- can match it (F-16).
+local function fingerprint(key)
+  local kind = redis.call('TYPE', key)['ok']
+  if kind == 'string' then return 'string:' .. redis.sha1hex(redis.call('GET', key)) end
+  return kind
+end
 local old, new = 'v' .. plan.version .. ':dashboard:', 'v' .. plan.next .. ':dashboard:'
 if (redis.call('GET', 'state:version') or '1') ~= plan.version
-  or value(old .. 'total_events') ~= plan.baseline then
+  or fingerprint(old .. 'total_events') ~= plan.baseline then
   return 0
 end
 local updated = value(old .. 'last_update')
@@ -133,6 +141,15 @@ def _value(client: Redis, key: str) -> str:
     return f"string:{_text(client.get(key))}" if kind == "string" else kind
 
 
+def _fingerprint(client: Redis, key: str) -> str:
+    """What the switch script compares: the SHA-1 of the raw bytes, or the key's type."""
+    kind = _text(client.type(key))
+    if kind != "string":
+        return kind
+    raw = client.get(key)
+    return "string:" + hashlib.sha1(raw if isinstance(raw, bytes) else b"").hexdigest()
+
+
 def _latest_key(version: int, machine: str) -> str:
     return f"v{version}:machine:{machine}:latest_reading"
 
@@ -176,8 +193,16 @@ class Report:
     drift: tuple[str, ...]
 
 
+INT64: Final = range(-(2**63), 2**63)
+
+
 def _integer(text: str | None) -> int | None:
-    return int(text) if text is not None and re.fullmatch(r"-?[0-9]+", text) else None
+    """Only what Redis itself treats as an integer: no sign on 0, no leading zero, 64 bits.
+    Redis refuses `INCR` on anything else, so it must count as drift (F-16)."""
+    if text is None or not re.fullmatch(r"0|-?[1-9][0-9]{0,18}", text):
+        return None
+    value = int(text)
+    return value if value in INT64 else None
 
 
 def total_of(snapshot: Snapshot) -> int | None:
@@ -264,6 +289,7 @@ def rebuild(client: Redis, db: int, load: Callable[[], Expected]) -> Snapshot:
     Returns the replaced state. Raises `FatalError` without changing anything when a processor
     is connected, or when the counter or the version moved while `load` ran."""
     previous = read_snapshot(client)
+    baseline = _fingerprint(client, f"v{previous.version}:dashboard:total_events")
     _require_stopped(client, db)
     expected = load()
     _require_stopped(client, db)
@@ -273,7 +299,7 @@ def rebuild(client: Redis, db: int, load: Callable[[], Expected]) -> Snapshot:
     plan = {
         "version": str(version),
         "next": str(following),
-        "baseline": previous.total,
+        "baseline": baseline,
         "total": str(expected.done),
         "latest": {_latest_key(following, m): _flat(f) for m, f in expected.latest.items()},
         "not_done": expected.not_done,
