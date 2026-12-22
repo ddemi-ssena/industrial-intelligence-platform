@@ -6,6 +6,8 @@ iip:
       type: duckdb
       path: "{{ env_var('IIP_DUCKDB_PATH', 'warehouse/iip.duckdb') }}"
       threads: 2
+      # Folder for the mart Parquet exports (external materialization).
+      external_root: "{{ env_var('IIP_MARTS_DIR', 'warehouse/marts') }}"
       settings:
         TimeZone: UTC
         memory_limit: 1GB

@@ -4,35 +4,68 @@ models:
   - name: int_sensor_measurements
     description: >
       One row per (event_id, sensor): the staged readings unpivoted, exactly 15 rows per reading.
+    data_tests:
+      - unique_combination:
+          arguments:
+            columns: [event_id, sensor]
     columns:
       - name: event_id
         description: The reading (stg_sensor_readings.event_id).
+        data_tests:
+          - not_null
       - name: machine_id
         description: Machine the reading belongs to.
       - name: reading_at
         description: Reading time, timestamptz in UTC.
       - name: reading_date
         description: UTC calendar day of reading_at, independent of the session time zone.
+        data_tests:
+          - not_null
       - name: sensor
         description: Lowercased sensor name, e.g. tp2 or comp.
+        data_tests:
+          - not_null
       - name: sensor_kind
         description: analog or digital.
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [analog, digital]
       - name: value
         description: The value as double; digital sensors are 0.0 or 1.0.
 
   - name: int_machine_daily_metrics
     description: One row per (machine_id, UTC day, sensor) with that day's statistics.
+    data_tests:
+      - unique_combination:
+          arguments:
+            columns: [machine_id, reading_date, sensor]
     columns:
       - name: machine_id
         description: Machine.
+        data_tests:
+          - not_null
       - name: reading_date
         description: UTC calendar day.
+        data_tests:
+          - not_null
       - name: sensor
         description: Lowercased sensor name.
+        data_tests:
+          - not_null
       - name: sensor_kind
         description: analog or digital.
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [analog, digital]
       - name: reading_count
         description: Readings of this sensor that day.
+        data_tests:
+          - not_null
+          - in_range:
+              arguments:
+                min_value: 1
       - name: min_value
         description: Smallest value that day.
       - name: max_value
@@ -43,6 +76,11 @@ models:
         description: Sample standard deviation; null when the day has a single reading.
       - name: on_ratio
         description: Share of readings at 1 (equal to avg_value) for digital sensors; null for analog.
+        data_tests:
+          - in_range:
+              arguments:
+                min_value: 0
+                max_value: 1
       - name: day_reading_count
         description: Distinct readings of the machine that day.
       - name: first_reading_at

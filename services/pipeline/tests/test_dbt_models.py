@@ -10,6 +10,7 @@ files are needed, and the real `warehouse/` is never touched.
 import json
 import math
 import os
+import re
 import subprocess
 import sys
 from collections.abc import Callable, Iterator
@@ -22,7 +23,7 @@ import pytest
 import yaml
 from bson import ObjectId
 from iip_core import events as ev
-from iip_core.processing import reading_document
+from iip_core.processing import ANALOG_BOUNDS, reading_document
 from iip_pipeline import raw
 from iip_pipeline.extract import write_parquet
 
@@ -40,15 +41,17 @@ def _reading(ts: str, tp2: float, comp: int, token: int = 1, oid: str | None = N
     return {"_id": ObjectId(oid) if oid else ObjectId(), **doc}
 
 
-def _build(tmp_path: Path, readings: list[Doc], events: list[Doc]) -> duckdb.DuckDBPyConnection:
+def _run_dbt(
+    tmp_path: Path, readings: list[Doc], events: list[Doc]
+) -> subprocess.CompletedProcess[str]:
     raw_dir = tmp_path / "raw"
     write_parquet(
         readings, raw_dir / "sensor_readings.parquet", raw.reading_row, raw.READINGS_SCHEMA
     )
     write_parquet(events, raw_dir / "machine_events.parquet", raw.event_row, raw.EVENTS_SCHEMA)
-    db_path = tmp_path / "iip.duckdb"
+    (tmp_path / "marts").mkdir()  # DuckDB does not create the export folder
     dbt = Path(sys.executable).with_name("dbt.exe" if os.name == "nt" else "dbt")
-    result = subprocess.run(
+    return subprocess.run(
         [
             str(dbt), "build",
             "--project-dir", str(DBT_DIR),
@@ -57,14 +60,23 @@ def _build(tmp_path: Path, readings: list[Doc], events: list[Doc]) -> duckdb.Duc
             "--log-path", str(tmp_path / "logs"),
             "--vars", json.dumps({"raw_dir": raw_dir.as_posix()}),
         ],
-        env={**os.environ, "IIP_DUCKDB_PATH": str(db_path)},
+        env={
+            **os.environ,
+            "IIP_DUCKDB_PATH": str(tmp_path / "iip.duckdb"),
+            "IIP_MARTS_DIR": (tmp_path / "marts").as_posix(),
+        },
         capture_output=True,
         text=True,
         timeout=300,
         check=False,
     )  # fmt: skip
+
+
+def _build(tmp_path: Path, readings: list[Doc], events: list[Doc]) -> duckdb.DuckDBPyConnection:
+    result = _run_dbt(tmp_path, readings, events)
     assert result.returncode == 0, result.stdout[-3000:]
-    return duckdb.connect(str(db_path), read_only=True)
+    (tmp_path / "dbt_output.txt").write_text(result.stdout, "utf-8")
+    return duckdb.connect(str(tmp_path / "iip.duckdb"), read_only=True)
 
 
 def _rows(con: duckdb.DuckDBPyConnection, sql: str) -> list[dict[str, Any]]:
@@ -83,16 +95,26 @@ OID_LATER = "65a000000000000000000003"
 
 
 @pytest.fixture(scope="module")
-def built(
-    tmp_path_factory: pytest.TempPathFactory, failure: Callable[..., Doc]
-) -> Iterator[duckdb.DuckDBPyConnection]:
+def built_dir(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    return tmp_path_factory.mktemp("dbt")
+
+
+@pytest.fixture(scope="module")
+def built(built_dir: Path, failure: Callable[..., Doc]) -> Iterator[duckdb.DuckDBPyConnection]:
     readings = [
         _reading(A, 1.0, 1, token=2, oid=OID_TOKEN2),
         _reading(A, 1.0, 1, token=1, oid=OID_LATER),
         _reading(A, 1.0, 1, token=1, oid=OID_KEEP),
         *(_reading(ts, tp2, comp) for ts, tp2, comp in DAY1[1:] + DAY2),
     ]
-    con = _build(tmp_path_factory.mktemp("dbt"), readings, [failure(row=1), failure(row=2)])
+    # Row 3 overlaps fixture day 1 only: it ends at 01:00 UTC on 2020-02-01.
+    overlapping = failure(row=3) | {
+        "timestamp": datetime(2020, 1, 31, 22, tzinfo=UTC),
+        "start": datetime(2020, 1, 31, 22, tzinfo=UTC),
+        "end": datetime(2020, 2, 1, 1, tzinfo=UTC),
+    }
+    events = [failure(row=1), failure(row=2), overlapping]
+    con = _build(built_dir, readings, events)
     yield con
     con.close()
 
@@ -101,6 +123,27 @@ def test_the_dbt_sensor_lists_match_iip_core() -> None:
     project = yaml.safe_load((DBT_DIR / "dbt_project.yml").read_text("utf-8"))
     assert tuple(project["vars"]["analog_sensors"]) == ev.ANALOG_SENSORS
     assert tuple(project["vars"]["digital_sensors"]) == ev.DIGITAL_SENSORS
+
+
+def test_the_dbt_analog_bounds_match_iip_core() -> None:
+    project = yaml.safe_load((DBT_DIR / "dbt_project.yml").read_text("utf-8"))
+    bounds = {name: tuple(pair) for name, pair in project["vars"]["analog_bounds"].items()}
+    assert bounds == dict(ANALOG_BOUNDS)
+
+
+def test_duplicate_copies_warn_without_failing_the_build(
+    built: duckdb.DuckDBPyConnection, built_dir: Path
+) -> None:
+    output = (built_dir / "dbt_output.txt").read_text("utf-8")
+    assert "warn_duplicate_reading_copies" in output
+    assert "WARN=1" in output and "ERROR=0" in output
+
+
+def test_an_out_of_range_reading_fails_the_build(tmp_path: Path) -> None:
+    result = _run_dbt(tmp_path, [_reading(A, 25.0, 1)], [])
+    assert result.returncode != 0
+    assert "in_range_stg_sensor_readings_tp2" in result.stdout
+    assert re.search(r"ERROR=[1-9]", result.stdout), result.stdout[-3000:]
 
 
 def test_staging_keeps_the_canonical_copy_of_each_reading(
@@ -140,7 +183,7 @@ def test_staging_types_match_the_contract(built: duckdb.DuckDBPyConnection) -> N
 
 def test_staging_machine_events_are_typed_and_utc(built: duckdb.DuckDBPyConnection) -> None:
     rows = _rows(built, "select * from stg_machine_events order by source_row")
-    assert [r["source_row"] for r in rows] == [1, 2]
+    assert [r["source_row"] for r in rows] == [1, 2, 3]
     first = rows[0]
     assert first["machine_event_id"] == "failure:METROPT_COMPRESSOR_01:1"
     assert first["event_type"] == "failure"
@@ -208,6 +251,66 @@ def test_daily_metrics_for_a_digital_sensor_and_the_day(
     assert count == [(2 * 15,)]
 
 
+def test_dim_date_spans_the_reading_days(built: duckdb.DuckDBPyConnection) -> None:
+    rows = _rows(built, "select * from dim_date order by date_day")
+    assert [r["date_day"] for r in rows] == [date(2020, 2, 1), date(2020, 2, 2)]
+    first = rows[0]  # 2020-02-01 was a Saturday
+    assert (first["year"], first["month"], first["day"]) == (2020, 2, 1)
+    assert (first["iso_day_of_week"], first["is_weekend"]) == (6, True)
+
+
+def test_dim_machine_counts_readings_and_failures(built: duckdb.DuckDBPyConnection) -> None:
+    (row,) = _rows(built, "select * from dim_machine")
+    assert row["machine_id"] == ev.DEFAULT_MACHINE_ID
+    assert (row["reading_count"], row["failure_event_count"]) == (4, 3)
+    assert row["first_reading_at"] == datetime(2020, 2, 1, tzinfo=UTC)
+    assert row["last_reading_at"] == datetime(2020, 2, 2, tzinfo=UTC)
+
+
+def test_fct_sensor_readings_has_one_row_per_reading(built: duckdb.DuckDBPyConnection) -> None:
+    rows = _rows(built, "select * from fct_sensor_readings order by reading_at")
+    assert len(rows) == len({r["event_id"] for r in rows}) == 4
+    assert [r["reading_date"] for r in rows] == [date(2020, 2, 1)] * 3 + [date(2020, 2, 2)]
+    assert (rows[0]["tp2"], rows[0]["comp"]) == (1.0, 1)
+    assert set(rows[0]) == {
+        "event_id", "machine_id", "reading_at", "reading_date", "processing_version",
+        *ANALOG, *DIGITAL,
+    }  # fmt: skip
+
+
+def test_fct_machine_health_has_daily_facts(built: duckdb.DuckDBPyConnection) -> None:
+    rows = _rows(built, "select * from fct_machine_health order by reading_date")
+    day1, day2 = rows
+    assert (day1["day_reading_count"], day2["day_reading_count"]) == (3, 1)
+    assert day1["max_gap_seconds"] == 43200.0  # 00:00 -> 12:00 beats 12:00 -> 23:59:50
+    assert day2["max_gap_seconds"] is None
+    assert (day1["failure_overlap_count"], day1["in_failure_window"]) == (1, True)
+    assert (day2["failure_overlap_count"], day2["in_failure_window"]) == (0, False)
+    assert day1["avg_oil_temperature"] == day1["avg_motor_current"] == 2.25
+    assert day1["avg_reservoirs"] == 2.25
+    assert math.isclose(day1["comp_on_ratio"], 2 / 3) and day2["comp_on_ratio"] == 0.0
+    assert day1["last_reading_at"] == datetime(2020, 2, 1, 23, 59, 50, tzinfo=UTC)
+
+
+MARTS = ("dim_date", "dim_machine", "fct_sensor_readings", "fct_machine_health")
+
+
+def test_every_mart_is_exported_to_parquet(
+    built: duckdb.DuckDBPyConnection, built_dir: Path
+) -> None:
+    for mart in MARTS:
+        path = built_dir / "marts" / f"{mart}.parquet"
+        assert path.is_file(), mart
+        exported = built.execute(f"select * from read_parquet('{path.as_posix()}')").fetchall()
+        model = built.execute(f"select * from {mart}").fetchall()
+        assert sorted(map(repr, exported)) == sorted(map(repr, model)), mart
+        columns = [c[0] for c in built.execute(f"describe {mart}").fetchall()]
+        file_columns = [
+            c[0] for c in built.execute(f"describe select * from '{path.as_posix()}'").fetchall()
+        ]
+        assert file_columns == columns, mart
+
+
 def test_empty_raw_files_build_empty_models(tmp_path: Path) -> None:
     con = _build(tmp_path, [], [])
     try:
@@ -216,7 +319,13 @@ def test_empty_raw_files_build_empty_models(tmp_path: Path) -> None:
             "stg_machine_events",
             "int_sensor_measurements",
             "int_machine_daily_metrics",
+            *MARTS,
         ):
             assert con.execute(f"select count(*) from {model}").fetchall() == [(0,)], model
+        for mart in MARTS:
+            path = (tmp_path / "marts" / f"{mart}.parquet").as_posix()
+            assert con.execute(f"select count(*) from '{path}'").fetchall() == [(0,)], mart
+            schema = con.execute(f"describe select * from '{path}'").fetchall()
+            assert len(schema) == len(con.execute(f"describe {mart}").fetchall()) > 0, mart
     finally:
         con.close()

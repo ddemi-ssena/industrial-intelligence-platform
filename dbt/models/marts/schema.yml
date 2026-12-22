@@ -1,0 +1,166 @@
+version: 2
+
+models:
+  - name: dim_date
+    description: One row per UTC calendar day from the first to the last reading day, with no gaps.
+    columns:
+      - name: date_day
+        description: The UTC calendar day.
+        data_tests:
+          - not_null
+          - unique
+      - name: year
+        description: Calendar year.
+      - name: month
+        description: Month, 1-12.
+      - name: day
+        description: Day of the month.
+      - name: iso_day_of_week
+        description: ISO day of the week, 1 = Monday to 7 = Sunday.
+      - name: is_weekend
+        description: True on Saturday and Sunday.
+
+  - name: dim_machine
+    description: One row per machine seen in the readings.
+    columns:
+      - name: machine_id
+        description: Machine.
+        data_tests:
+          - not_null
+          - unique
+      - name: first_reading_at
+        description: The machine's first canonical reading, timestamptz in UTC.
+      - name: last_reading_at
+        description: The machine's last canonical reading, timestamptz in UTC.
+      - name: reading_count
+        description: Canonical readings of the machine.
+      - name: failure_event_count
+        description: Documented failure records of the machine (machine_events); 0 when none.
+
+  - name: fct_sensor_readings
+    description: >
+      One row per logical reading: the canonical copy kept by stg_sensor_readings, with its UTC day.
+      Sensor columns are described on stg_sensor_readings.
+    columns:
+      - name: event_id
+        description: Logical reading identity (ADR-0004).
+        data_tests:
+          - not_null
+          - unique
+      - name: machine_id
+        description: Machine the reading belongs to.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_machine')
+                field: machine_id
+      - name: reading_at
+        description: Reading time, timestamptz in UTC.
+      - name: reading_date
+        description: UTC calendar day of reading_at.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_date')
+                field: date_day
+      - name: processing_version
+        description: Processor version that wrote the kept copy.
+      - name: tp2
+        description: Analog, double, bar.
+      - name: tp3
+        description: Analog, double, bar.
+      - name: h1
+        description: Analog, double, bar.
+      - name: dv_pressure
+        description: Analog, double, bar.
+      - name: reservoirs
+        description: Analog, double, bar.
+      - name: oil_temperature
+        description: Analog, double, °C.
+      - name: motor_current
+        description: Analog, double, A.
+      - name: comp
+        description: Digital, 0 or 1.
+      - name: dv_eletric
+        description: Digital, 0 or 1.
+      - name: towers
+        description: Digital, 0 or 1.
+      - name: mpg
+        description: Digital, 0 or 1.
+      - name: lps
+        description: Digital, 0 or 1.
+      - name: pressure_switch
+        description: Digital, 0 or 1.
+      - name: oil_level
+        description: Digital, 0 or 1.
+      - name: caudal_impulses
+        description: Digital, 0 or 1.
+
+  - name: fct_machine_health
+    description: >
+      One row per machine and UTC day that has readings: daily operating facts. No health levels
+      yet; features 22-23 define them.
+    data_tests:
+      - unique_combination:
+          arguments:
+            columns: [machine_id, reading_date]
+    columns:
+      - name: machine_id
+        description: Machine.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_machine')
+                field: machine_id
+      - name: reading_date
+        description: UTC calendar day.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_date')
+                field: date_day
+      - name: day_reading_count
+        description: Canonical readings that day.
+        data_tests:
+          - not_null
+          - in_range:
+              arguments:
+                min_value: 1
+      - name: first_reading_at
+        description: First reading that day.
+      - name: last_reading_at
+        description: Last reading that day.
+      - name: max_gap_seconds
+        description: Largest gap between consecutive readings within the day; null with one reading.
+        data_tests:
+          - in_range:
+              arguments:
+                min_value: 0
+      - name: failure_overlap_count
+        description: >
+          Failure intervals of the machine overlapping the day (start before the next UTC midnight,
+          end at or after this one); intervals without both ends are not counted.
+        data_tests:
+          - not_null
+          - in_range:
+              arguments:
+                min_value: 0
+      - name: in_failure_window
+        description: True when failure_overlap_count is above 0.
+      - name: avg_oil_temperature
+        description: Daily mean oil temperature, °C.
+      - name: avg_motor_current
+        description: Daily mean motor current, A.
+      - name: avg_reservoirs
+        description: Daily mean reservoirs pressure, bar.
+      - name: comp_on_ratio
+        description: Share of the day's readings with the comp (air intake valve) signal at 1.
+        data_tests:
+          - in_range:
+              arguments:
+                min_value: 0
+                max_value: 1

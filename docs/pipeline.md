@@ -153,6 +153,9 @@ uv run poe dbt-build     # = uv run dbt build --project-dir dbt --profiles-dir d
   - Input: `warehouse/raw/`. Override it with `IIP_RAW_DIR`, or per run with
     `--vars '{raw_dir: <dir>}'`.
   - Output: `warehouse/iip.duckdb`. Override it with `IIP_DUCKDB_PATH`.
+  - Mart exports: `warehouse/marts/<model>.parquet`. Override the folder with `IIP_MARTS_DIR`.
+    The folder must exist: DuckDB does not create it. The default folder is kept in git through
+    `warehouse/marts/.gitkeep`; create an override folder yourself.
   - Both defaults are relative to the repository root.
 - **Missing raw files** fail the build with DuckDB's "No files found" error. Run
   `iip_extract_raw` first, as described above.
@@ -177,6 +180,10 @@ Every column is described in `dbt/models/*/schema.yml`.
 | `stg_machine_events` | view | one row per `machine_events` document | renamed and typed |
 | `int_sensor_measurements` | table | one row per reading and sensor | 15 rows per reading |
 | `int_machine_daily_metrics` | table | one row per machine, UTC day and sensor | daily statistics |
+| `dim_date` | external | one row per UTC day | first to last reading day, no gaps |
+| `dim_machine` | external | one row per machine | machines seen in the readings |
+| `fct_sensor_readings` | external | one row per logical reading | the canonical copy, with its UTC day |
+| `fct_machine_health` | external | one row per machine and UTC day with readings | daily operating facts |
 
 - **`stg_sensor_readings`** keeps the canonical copy per `event_id`
   ([ADR-0002](adr/0002-idempotent-timeseries-persistence.md)).
@@ -206,7 +213,70 @@ Every column is described in `dbt/models/*/schema.yml`.
   - Per machine and day, repeated on each sensor row: `day_reading_count`, `first_reading_at`
     and `last_reading_at`.
 
-The 2026-12-22 snapshot gives these counts:
+### Marts
+
+The marts use dbt-duckdb's `external` materialization: each is written to
+`<IIP_MARTS_DIR or warehouse/marts>/<model>.parquet` (`external_root` in `dbt/profiles.yml`), and
+its DuckDB relation is a view over that file. These files are the exports the API will read
+(ADR-0001: DuckDB has one writer). A rebuild overwrites them in place; how a concurrent reader
+sees a replacement is left to the API features (20-21). Empty marts are written as empty files
+that keep their schema.
+
+- **`dim_date`**: `date_day`, `year`, `month`, `day`, `iso_day_of_week` (1 = Monday .. 7) and
+  `is_weekend`. It spans the first to the last reading day, so days without readings are
+  included.
+- **`dim_machine`**: `machine_id`, `first_reading_at`, `last_reading_at`, `reading_count`
+  (canonical readings) and `failure_event_count` (failure records in `machine_events`, 0 when
+  none).
+- **`fct_sensor_readings`**: `event_id`, `machine_id`, `reading_at`, `reading_date` (UTC),
+  `processing_version` and the 15 sensors. `copy_id`, `copy_count` and `token` stay in staging.
+- **`fct_machine_health`**: per machine and UTC day with readings: `day_reading_count`,
+  `first_reading_at`, `last_reading_at`, `max_gap_seconds` (largest gap between consecutive
+  readings within the day, null with one reading), `failure_overlap_count` and
+  `in_failure_window`, `avg_oil_temperature`, `avg_motor_current`, `avg_reservoirs` and
+  `comp_on_ratio`.
+  - A failure interval overlaps a day when it starts before the next UTC midnight and ends at or
+    after this one. Intervals without both ends are not counted.
+  - **There are no health levels** (healthy, warning, failing). They are still undefined; the
+    dashboard features (22-23) decide them.
+- **`fct_anomaly_events`** is not built yet: no anomaly data exists until the scorer (feature
+  19), and the extract does not read anomalies. A later feature adds it.
+
+### Data quality tests
+
+`dbt build` runs the tests in DAG order after each model. They live in the `schema.yml` files,
+`dbt/tests/generic/` (`in_range`, `unique_combination`) and `dbt/tests/*.sql`. No dbt packages
+are used, so the build needs no `dbt deps` and no network.
+
+- **Null and unique:** keys and required columns are `not_null`; single-column grains are
+  `unique`. Composite grains (measurement, daily metric, machine health) use
+  `unique_combination`.
+- **Range:** the analog sensors are `in_range` of the `analog_bounds` var in `dbt_project.yml`,
+  inclusive, equal to `iip_core.processing.ANALOG_BOUNDS` (a pytest keeps them equal). Digital
+  sensors accept 0 and 1. Ratios are within 0..1, counts at least 1, and gaps and overlap counts
+  at least 0.
+- **Count** (singular tests that return the mismatch):
+  - `fct_sensor_readings` rows equal the distinct `event_id`s in the raw file;
+  - `int_sensor_measurements` rows equal the readings × 15;
+  - `int_machine_daily_metrics` rows equal the machine-days × 15;
+  - `fct_machine_health` rows equal the machine-days;
+  - `dim_date` has no missing day.
+- **Referential:** the facts' `machine_id` exists in `dim_machine` and their `reading_date` in
+  `dim_date`.
+- **Duplicate copies:** `warn_duplicate_reading_copies` warns when a reading has more than one
+  physical copy in MongoDB (`copy_count > 1`). It does not fail the build: staging keeps the
+  canonical copy, so the marts stay correct. Run `iip-reconcile` to inspect and repair the
+  source (docs/mongodb.md).
+
+**A failing test** (error severity) makes `dbt build` exit non-zero and prints the test's name,
+for example one starting with `in_range_stg_sensor_readings_tp2`. dbt skips every model downstream of
+the failed node, so the earlier exports stay in place until a build passes. Nothing is written
+to MongoDB or Redis. The ELT orchestration (feature 14) uses this exit code as its quality
+gate.
+
+### Snapshot counts
+
+The 2026-12-22 snapshot gives these counts (`Done. PASS=86 WARN=0 ERROR=0`):
 
 | model | rows |
 |---|---|
@@ -214,12 +284,17 @@ The 2026-12-22 snapshot gives these counts:
 | `stg_machine_events` | 4 |
 | `int_sensor_measurements` | 1,101,840 |
 | `int_machine_daily_metrics` | 270 (18 UTC days × 15 sensors) |
+| `dim_date` | 125 (2020-02-01 to 2020-06-04) |
+| `dim_machine` | 1 |
+| `fct_sensor_readings` | 73,456 |
+| `fct_machine_health` | 18 (no reading day overlaps a documented failure) |
 
-The build took about a second.
+The build takes a few seconds.
 
-The staging views read the raw files through the relative path `warehouse/raw/...`. Query
-them with the repository root as the working directory. The intermediate tables are stored in
-the DuckDB file and have no such dependency.
+The staging views read the raw files, and the mart views read the exports, through relative
+paths (`warehouse/raw/...`, `warehouse/marts/...`). Query them with the repository root as the
+working directory. The intermediate tables are stored in the DuckDB file and have no such
+dependency.
 
 ## Tests
 
@@ -234,8 +309,9 @@ the DuckDB file and have no such dependency.
   - They run `dbt build` in a child process (dbt-duckdb keeps its connection open in the process
     that ran it) and read the models back with `duckdb`.
   - They cover duplicate collapse (token before `_id`), types, the UTC day boundary, the daily
-    statistics against values computed by hand, empty inputs, and that the sensor lists in
-    `dbt_project.yml` equal `iip_core.events`.
+    statistics against values computed by hand, the marts and their Parquet exports, empty
+    inputs, and that the sensor lists and analog bounds in `dbt_project.yml` equal `iip_core`.
+  - They check the duplicate-copy warning and that an out-of-range reading fails the build.
   - They need no Docker and never touch `warehouse/`.
 - **The DAG file** is linted by ruff but not typechecked, because Airflow is not installed on
   the host. Check that it imports with

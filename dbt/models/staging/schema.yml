@@ -8,12 +8,19 @@ models:
     columns:
       - name: event_id
         description: Logical reading identity (ADR-0004); unique per row.
+        data_tests:
+          - not_null
+          - unique
       - name: machine_id
         description: Machine the reading belongs to.
+        data_tests:
+          - not_null
       - name: source
         description: Dataset the reading came from (metropt3).
       - name: reading_at
         description: Original reading time, timestamptz in UTC.
+        data_tests:
+          - not_null
       - name: token
         description: Ledger fencing token of the kept copy.
       - name: processing_version
@@ -22,46 +29,153 @@ models:
         description: The kept copy's MongoDB _id (ObjectId hex).
       - name: copy_count
         description: Physical copies of this reading in the raw layer; normally 1.
+        data_tests:
+          - in_range:
+              name: warn_duplicate_reading_copies
+              arguments:
+                max_value: 1
+              config:
+                severity: warn
       - name: tp2
         description: Analog, double, bar. Pressure on the compressor.
+        data_tests:
+          - not_null
+          - in_range:
+              arguments:
+                min_value: "{{ var('analog_bounds')['TP2'][0] }}"
+                max_value: "{{ var('analog_bounds')['TP2'][1] }}"
       - name: tp3
         description: Analog, double, bar. Pressure generated at the pneumatic panel.
+        data_tests:
+          - not_null
+          - in_range:
+              arguments:
+                min_value: "{{ var('analog_bounds')['TP3'][0] }}"
+                max_value: "{{ var('analog_bounds')['TP3'][1] }}"
       - name: h1
         description: Analog, double, bar. Pressure drop generated when the cyclonic separator filter discharges.
+        data_tests:
+          - not_null
+          - in_range:
+              arguments:
+                min_value: "{{ var('analog_bounds')['H1'][0] }}"
+                max_value: "{{ var('analog_bounds')['H1'][1] }}"
       - name: dv_pressure
         description: Analog, double, bar. Pressure drop when the towers discharge the air dryers; zero means the compressor is operating under load.
+        data_tests:
+          - not_null
+          - in_range:
+              arguments:
+                min_value: "{{ var('analog_bounds')['DV_pressure'][0] }}"
+                max_value: "{{ var('analog_bounds')['DV_pressure'][1] }}"
       - name: reservoirs
         description: Analog, double, bar. Downstream pressure of the reservoirs; should be close to tp3.
+        data_tests:
+          - not_null
+          - in_range:
+              arguments:
+                min_value: "{{ var('analog_bounds')['Reservoirs'][0] }}"
+                max_value: "{{ var('analog_bounds')['Reservoirs'][1] }}"
       - name: oil_temperature
         description: Analog, double, °C. Oil temperature on the compressor.
+        data_tests:
+          - not_null
+          - in_range:
+              arguments:
+                min_value: "{{ var('analog_bounds')['Oil_temperature'][0] }}"
+                max_value: "{{ var('analog_bounds')['Oil_temperature'][1] }}"
       - name: motor_current
         description: Analog, double, A. Current of one phase of the three-phase motor.
+        data_tests:
+          - not_null
+          - in_range:
+              arguments:
+                min_value: "{{ var('analog_bounds')['Motor_current'][0] }}"
+                max_value: "{{ var('analog_bounds')['Motor_current'][1] }}"
       - name: comp
         description: Digital, 0 or 1. Air intake valve signal; active when there is no air intake (compressor off or offloaded).
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [0, 1]
+                quote: false
       - name: dv_eletric
         description: Digital, 0 or 1 (dataset spelling). Signal controlling the compressor outlet valve; active when running under load.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [0, 1]
+                quote: false
       - name: towers
         description: Digital, 0 or 1. Selects the drying tower; 0 means tower one is working, 1 means tower two.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [0, 1]
+                quote: false
       - name: mpg
         description: Digital, 0 or 1. Starts the compressor under load via the intake valve when APU pressure falls below 8.2 bar.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [0, 1]
+                quote: false
       - name: lps
         description: Digital, 0 or 1. Activates when pressure drops below 7 bar.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [0, 1]
+                quote: false
       - name: pressure_switch
         description: Digital, 0 or 1. Detects the discharge in the air-drying towers.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [0, 1]
+                quote: false
       - name: oil_level
         description: Digital, 0 or 1. Active when the oil level is below the expected value.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [0, 1]
+                quote: false
       - name: caudal_impulses
         description: Digital, 0 or 1. Pulse count of the absolute amount of air flowing from the APU to the reservoirs.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [0, 1]
+                quote: false
 
   - name: stg_machine_events
     description: One row per machine_events document, renamed and typed. Only failure records so far.
     columns:
       - name: machine_event_id
         description: The document _id, e.g. failure:<machine_id>:<row>.
+        data_tests:
+          - not_null
+          - unique
       - name: machine_id
         description: Machine the event belongs to.
+        data_tests:
+          - not_null
       - name: event_type
         description: failure (anomaly events arrive with feature 19).
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [failure]
       - name: event_at
         description: Event time, timestamptz in UTC; equal to start_at for failures.
       - name: start_at

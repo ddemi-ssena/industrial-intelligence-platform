@@ -70,7 +70,7 @@ docker compose --profile pipeline up -d        # MongoDB + Postgres + Airflow; n
 docker compose exec airflow-scheduler airflow dags trigger iip_extract_raw   # after unpausing
 uv run --env-file .env pytest services/pipeline  # extract live tests (throwaway iip_test_* db)
 docker compose --profile pipeline down
-uv run poe dbt-build                           # dbt: warehouse/raw -> warehouse/iip.duckdb
+uv run poe dbt-build                           # dbt + quality tests: raw -> iip.duckdb, marts/*.parquet
 ```
 
 ## Python tasks

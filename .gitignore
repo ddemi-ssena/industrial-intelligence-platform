@@ -27,6 +27,10 @@ data/*
 !data/README.md
 warehouse/*
 !warehouse/.gitkeep
+# The dbt mart exports need this folder to exist (DuckDB does not create it).
+!warehouse/marts/
+warehouse/marts/*
+!warehouse/marts/.gitkeep
 
 # --- ML / notebooks ---
 mlruns/

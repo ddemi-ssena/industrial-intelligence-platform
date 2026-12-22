@@ -20,6 +20,16 @@ vars:
   # Same order as iip_core.events (a pytest keeps them equal), lowercased in the models.
   analog_sensors: [TP2, TP3, H1, DV_pressure, Reservoirs, Oil_temperature, Motor_current]
   digital_sensors: [COMP, DV_eletric, Towers, MPG, LPS, Pressure_switch, Oil_level, Caudal_impulses]
+  # Inclusive physical bounds for the in_range tests; equal to iip_core.processing.ANALOG_BOUNDS
+  # (a pytest keeps them equal).
+  analog_bounds:
+    TP2: [-1.0, 20.0]
+    TP3: [-1.0, 20.0]
+    H1: [-1.0, 20.0]
+    DV_pressure: [-1.0, 20.0]
+    Reservoirs: [-1.0, 20.0]
+    Oil_temperature: [-40.0, 150.0]
+    Motor_current: [-1.0, 50.0]
 
 models:
   iip:
@@ -27,3 +37,7 @@ models:
       +materialized: view
     intermediate:
       +materialized: table
+    marts:
+      # Each mart is written to <IIP_MARTS_DIR or warehouse/marts>/<model>.parquet (profiles.yml,
+      # external_root) and read back through a view; the API reads these files (ADR-0001).
+      +materialized: external
