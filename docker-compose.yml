@@ -4,7 +4,8 @@
 #   core      Kafka (+ one-shot kafka-init creating topics), MongoDB (+ one-shot mongo-init
 #             creating collections, validators, indexes), Redis
 #             (M0; app services join in M2/M5)
-#   pipeline  Postgres + Airflow               (added in M3)
+#   pipeline  MongoDB (+ mongo-init) + Postgres + Airflow (M3; docs/pipeline.md). No Kafka or
+#             Redis: run `docker compose --profile pipeline up -d` on its own
 #   ml        MLflow                           (added in M4)
 #
 #   cp .env.example .env
@@ -14,6 +15,43 @@
 # Every service has a mem_limit so a runaway container cannot freeze the host.
 
 name: iip
+
+# Shared by every Airflow service (pipeline profile). Secrets come from .env; compose stops with
+# a message naming any that is missing. There is no default credential.
+x-airflow-common: &airflow-common
+  build: ./infra/compose/airflow
+  image: iip-airflow:3.4.1
+  profiles: ["pipeline"]
+  # The scheduler and the API server need more than compose's default 10 s to shut down; a kill
+  # mid-task would leave the extract's temporary file behind.
+  stop_grace_period: 30s
+  environment:
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "true"
+    AIRFLOW__CORE__AUTH_MANAGER: airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager
+    AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_USERS: admin:admin
+    AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_PASSWORDS_FILE: /opt/airflow/simple_auth_manager_passwords.json
+    AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow-api-server:8080/execution/
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg://airflow:${AIRFLOW_DB_PASSWORD:?set AIRFLOW_DB_PASSWORD in .env}@postgres/airflow
+    AIRFLOW__API__SECRET_KEY: ${AIRFLOW_SECRET_KEY:?set AIRFLOW_SECRET_KEY in .env}
+    AIRFLOW__API_AUTH__JWT_SECRET: ${AIRFLOW_SECRET_KEY:?set AIRFLOW_SECRET_KEY in .env}
+    AIRFLOW__SCHEDULER__ENABLE_HEALTH_CHECK: "true"
+    AIRFLOW_ADMIN_PASSWORD: ${AIRFLOW_ADMIN_PASSWORD:?set AIRFLOW_ADMIN_PASSWORD in .env}
+    # The extract (services/pipeline) and the iip_core sensor names, mounted read-only below.
+    PYTHONPATH: /opt/iip/pipeline:/opt/iip/core
+    MONGO_ROOT_USERNAME: ${MONGO_ROOT_USERNAME:?set MONGO_ROOT_USERNAME in .env}
+    MONGO_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:?set MONGO_ROOT_PASSWORD in .env}
+    MONGO_DATABASE: ${MONGO_DATABASE:-iip}
+    MONGO_HOST: mongo
+    MONGO_PORT: "27017"
+    IIP_RAW_DIR: /opt/iip/warehouse/raw
+  volumes:
+    - ./airflow/dags:/opt/airflow/dags:ro
+    - ./services/pipeline/src:/opt/iip/pipeline:ro
+    - ./packages/iip_core/src:/opt/iip/core:ro
+    - ./warehouse:/opt/iip/warehouse
+    - airflow-logs:/opt/airflow/logs
 
 services:
   # ------------------------------------------------------------------ Kafka
@@ -80,7 +118,7 @@ services:
   # WiredTiger cache is capped explicitly: by default it takes ~50% of (RAM - 1 GB).
   mongo:
     image: mongo:8.0.40
-    profiles: ["core"]
+    profiles: ["core", "pipeline"]
     command: ["--wiredTigerCacheSizeGB", "0.5"]
     environment:
       MONGO_INITDB_ROOT_USERNAME: ${MONGO_ROOT_USERNAME:?set MONGO_ROOT_USERNAME in .env}
@@ -104,7 +142,7 @@ services:
   # credentials from the environment, so they never appear on a command line.
   mongo-init:
     image: mongo:8.0.40
-    profiles: ["core"]
+    profiles: ["core", "pipeline"]
     depends_on:
       mongo:
         condition: service_healthy
@@ -147,7 +185,87 @@ services:
     restart: unless-stopped
 
   # ------------------------------------------------------- pipeline profile
-  # (M3) postgres, airflow-api-server, airflow-scheduler, airflow-dag-processor
+  # Postgres holds Airflow's metadata only; the data stays in MongoDB and warehouse/.
+  postgres:
+    image: postgres:18.7-alpine
+    profiles: ["pipeline"]
+    environment:
+      POSTGRES_USER: airflow
+      POSTGRES_DB: airflow
+      POSTGRES_PASSWORD: ${AIRFLOW_DB_PASSWORD:?set AIRFLOW_DB_PASSWORD in .env}
+    volumes:
+      - airflow-postgres-data:/var/lib/postgresql  # Postgres 18+ keeps PGDATA below this
+    mem_limit: 256m
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "airflow", "-d", "airflow"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  # One-shot metadata migration; the long-running Airflow services wait for it to exit 0.
+  airflow-init:
+    <<: *airflow-common
+    command: ["db", "migrate"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    mem_limit: 768m
+    restart: "no"
+
+  # UI and REST API on http://127.0.0.1:${AIRFLOW_PORT:-8080}; log in as `admin` with the .env
+  # password.
+  airflow-api-server:
+    <<: *airflow-common
+    command: ["api-server"]
+    ports:
+      - "127.0.0.1:${AIRFLOW_PORT:-8080}:8080"
+    depends_on: &airflow-depends
+      postgres:
+        condition: service_healthy
+      airflow-init:
+        condition: service_completed_successfully
+    mem_limit: 1g
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "--output", "/dev/null", "http://localhost:8080/api/v2/monitor/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+    restart: unless-stopped
+
+  # Schedules runs; with the LocalExecutor the extract tasks run inside this container.
+  airflow-scheduler:
+    <<: *airflow-common
+    command: ["scheduler"]
+    depends_on:
+      <<: *airflow-depends
+      mongo:
+        condition: service_healthy
+      airflow-api-server:
+        condition: service_healthy
+    mem_limit: 1536m
+    healthcheck:
+      test: ["CMD-SHELL", 'airflow jobs check --job-type SchedulerJob --hostname "$${HOSTNAME}"']
+      interval: 30s
+      timeout: 15s
+      retries: 5
+      start_period: 60s
+    restart: unless-stopped
+
+  # Parses the DAG files in airflow/dags.
+  airflow-dag-processor:
+    <<: *airflow-common
+    command: ["dag-processor"]
+    depends_on: *airflow-depends
+    mem_limit: 768m
+    healthcheck:
+      test: ["CMD-SHELL", 'airflow jobs check --job-type DagProcessorJob --hostname "$${HOSTNAME}"']
+      interval: 30s
+      timeout: 15s
+      retries: 5
+      start_period: 60s
+    restart: unless-stopped
 
   # ------------------------------------------------------------- ml profile
   # (M4) mlflow
@@ -156,3 +274,5 @@ volumes:
   kafka-data:
   mongo-data:
   redis-data:
+  airflow-postgres-data:
+  airflow-logs:

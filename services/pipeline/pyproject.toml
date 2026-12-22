@@ -1,0 +1,17 @@
+[project]
+name = "iip-pipeline"
+version = "0.1.0"
+description = "ELT extract: copies MongoDB into the raw Parquet layer (run by Airflow)."
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "iip-core",
+    "pyarrow>=18",
+    "pymongo>=4.20.3",
+]
+
+[build-system]
+requires = ["uv_build>=0.9,<0.10"]
+build-backend = "uv_build"
+
+[tool.uv.sources]
+iip-core = { workspace = true }

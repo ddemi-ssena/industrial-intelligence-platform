@@ -47,8 +47,13 @@ files = [
     "services/processor/src", "services/processor/tests",
     "services/scorer/src", "services/scorer/tests",
     "services/api/src", "services/api/tests",
+    "services/pipeline/src", "services/pipeline/tests",
     "ml/src", "ml/tests",
 ]
+
+[[tool.mypy.overrides]]
+module = ["pyarrow", "pyarrow.*"]  # ships no type information
+ignore_missing_imports = true
 
 # ---------------------------------------------------------------- pytest
 [tool.pytest.ini_options]

@@ -21,7 +21,7 @@ Also enable `autoMemoryReclaim=gradual`; the section it belongs in depends on yo
 |---|---|---|---|---|---|
 | M0 | Idle core infrastructure | kafka, mongo, redis | **~0.63 GB** (kafka 413 MiB, mongo 208 MiB, redis 8 MiB) | ≤ 2.5 GB | 2026-12-15, `docker stats --no-stream` about 30 s after healthy. The Docker VM reported 7.68 GiB visible. Idle only: Kafka grows towards its 512 MB heap under load, and Mongo's cache fills towards its 512 MB cap (verified via `serverStatus`). |
 | M2 | A: streaming dev | + producer, processor, scorer, api | _pending_ | ~3.3 GB steady / ~4 GB peak | |
-| M3 | B: ELT dev | mongo, postgres, airflow ×3 + task | _pending_ | ~3.2 / ~4.5 GB | |
+| M3 | B: ELT dev | mongo, postgres, airflow ×3 + task | **~1.71 GiB idle / ~1.90 GiB during an extract** (idle: scheduler 748 MiB, api-server 314 MiB, dag-processor 221 MiB, postgres 109 MiB, mongo 359 MiB) | ~3.2 / ~4.5 GB | 2026-12-22, `docker stats --no-stream`, Kafka and Redis stopped. The run snapshot 73,456 readings; the scheduler (which runs the tasks under the LocalExecutor) peaked at ~944 MiB of its 1.5 GiB limit in the samples taken. One short run was sampled, so the true peak may be a little higher; the extract streams 10,000-row batches, so a full-dataset snapshot should not grow it much (to be confirmed after the M2 backfill). |
 | M4 | C: ML dev | postgres, mlflow (+ host training) | _pending_ | ~1.3 GB WSL + ~1.5 GB host | |
 | M6 | D: full demo | all except training | _pending_ | ~5.3 / ~6.6 GB | must stay ≤ 7 GB |
 

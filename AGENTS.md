@@ -121,7 +121,16 @@ Run Python commands from the repo root and frontend commands from `frontend/`.
   `--port` changes the port; the frontend dev server proxies `/api` to it; see `docs/api.md`)
 - API live tests: `uv run --env-file .env pytest services/api` (Redis database 15, a private
   pub/sub channel and a MongoDB ping; skipped without `.env`)
-- Stop: `docker compose --profile core down`
+- Start the ELT profile: `docker compose --profile pipeline up -d` (MongoDB, Postgres and Airflow
+  3.4.1 on http://127.0.0.1:8080, login `admin` with `AIRFLOW_ADMIN_PASSWORD`; no Kafka or Redis,
+  so stop them first with `docker compose stop kafka redis`; every compose command needs the
+  `AIRFLOW_*` variables in `.env`; see `docs/pipeline.md`)
+- Run the raw extract: `docker compose exec airflow-scheduler airflow dags trigger iip_extract_raw`
+  (after `airflow dags unpause iip_extract_raw`; full snapshot of `sensor_readings` and
+  `machine_events` into `warehouse/raw/*.parquet` plus `_manifest.json`; only reads MongoDB)
+- Extract live tests: `uv run --env-file .env pytest services/pipeline` (throwaway `iip_test_*`
+  database; skipped without `.env`)
+- Stop: `docker compose --profile core down` (and `docker compose --profile pipeline down`)
 - Validate compose file: `docker compose config -q`
 
 There is no single combined Verify command yet; run `uv run poe check` and the

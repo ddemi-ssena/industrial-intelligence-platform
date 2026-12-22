@@ -64,6 +64,12 @@ uv run --env-file .env iip-load-events         # failure intervals into machine_
 uv run --env-file .env iip-api                 # /api/health, machine status, /api/stream
 cd frontend && npm run dev                     # proxies /api to the API
 docker compose --profile core down
+
+# ELT (docs/pipeline.md): Airflow on http://127.0.0.1:8080 (login admin, password from .env)
+docker compose --profile pipeline up -d        # MongoDB + Postgres + Airflow; no Kafka/Redis
+docker compose exec airflow-scheduler airflow dags trigger iip_extract_raw   # after unpausing
+uv run --env-file .env pytest services/pipeline  # extract live tests (throwaway iip_test_* db)
+docker compose --profile pipeline down
 ```
 
 ## Python tasks
@@ -86,10 +92,11 @@ docker compose --profile core down
 | `services/processor` | Validates, deduplicates and persists events (MongoDB, Redis, DLQ) |
 | `services/scorer` | Online anomaly scoring |
 | `services/api` | FastAPI: history, live state, analytics, SSE |
+| `services/pipeline` | ELT extract: MongoDB into the raw Parquet layer, run by Airflow |
 | `ml/` | Training and evaluation with MLflow |
 | `dbt/`, `airflow/` | ELT models and orchestration (M3) |
 | `frontend/` | React + TypeScript dashboard |
-| `infra/compose/` | Container init scripts (topics, collections, indexes) |
+| `infra/compose/` | Container init scripts (topics, collections, indexes) and the Airflow image |
 | `scripts/` | One-off CLIs, e.g. `download_dataset.py` |
 | `data/`, `warehouse/` | Local data, not committed. Only `data/reference/` is versioned. |
 | `docs/` | ADRs, concept guides, [event schema](docs/event-schema.md), [MongoDB collections](docs/mongodb.md), [reports](docs/reports/README.md) |
