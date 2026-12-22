@@ -116,6 +116,11 @@ Run Python commands from the repo root and frontend commands from `frontend/`.
 - Check the Redis live state: `uv run --env-file .env iip-live-state` (read-only comparison with
   MongoDB; exit 3 means drift; `--rebuild` recomputes it from MongoDB and needs the processor
   stopped; see `docs/redis.md`)
+- Run the API: `uv run --env-file .env iip-api` (read-only; serves `/api/health`,
+  `/api/machines/{machine_id}/status` and the `/api/stream` SSE relay on http://127.0.0.1:8100;
+  `--port` changes the port; the frontend dev server proxies `/api` to it; see `docs/api.md`)
+- API live tests: `uv run --env-file .env pytest services/api` (Redis database 15, a private
+  pub/sub channel and a MongoDB ping; skipped without `.env`)
 - Stop: `docker compose --profile core down`
 - Validate compose file: `docker compose config -q`
 

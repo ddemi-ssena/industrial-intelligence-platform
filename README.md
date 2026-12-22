@@ -59,6 +59,10 @@ uv run --env-file .env iip-processor           # Ctrl+C stops after the current 
 uv run --env-file .env iip-reconcile           # duplicate check (read-only; --repair to fix)
 uv run --env-file .env iip-live-state          # Redis vs MongoDB (read-only; --rebuild to fix)
 uv run --env-file .env iip-load-events         # failure intervals into machine_events
+
+# Live API and dashboard (docs/api.md): API on http://127.0.0.1:8100, dashboard on :5173
+uv run --env-file .env iip-api                 # /api/health, machine status, /api/stream
+cd frontend && npm run dev                     # proxies /api to the API
 docker compose --profile core down
 ```
 

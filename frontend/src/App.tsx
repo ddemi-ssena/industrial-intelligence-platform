@@ -1,10 +1,12 @@
-// M0 placeholder. The real pages (Overview, Machine Monitoring, Anomalies, Analytics)
-// are built in M2 (thin slice) and M5.
+// Thin vertical slice (feature 10): one live status view. The real pages (Overview, Machine
+// Monitoring, Anomalies, Analytics) arrive in M5.
+import LiveStatus from './LiveStatus'
+
 function App() {
   return (
     <main>
       <h1>Industrial Intelligence Platform</h1>
-      <p>Scaffold ready. Dashboard pages arrive in later milestones.</p>
+      <LiveStatus />
     </main>
   )
 }

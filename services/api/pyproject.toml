@@ -3,7 +3,13 @@ name = "iip-api"
 version = "0.1.0"
 description = "FastAPI backend: history, live state, analytics, SSE."
 requires-python = ">=3.12,<3.13"
-dependencies = ["iip-core"]
+dependencies = [
+    "fastapi>=0.168.3",
+    "iip-core",
+    "pymongo>=4.20.3",
+    "redis>=8.2.1",
+    "uvicorn>=0.58.0",
+]
 
 [build-system]
 requires = ["uv_build>=0.9,<0.10"]
@@ -12,3 +18,6 @@ build-backend = "uv_build"
 [tool.uv.sources]
 iip-core = { workspace = true }
 
+
+[project.scripts]
+iip-api = "iip_api.cli:main"

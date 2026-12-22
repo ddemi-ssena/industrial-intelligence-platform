@@ -7,3 +7,58 @@ body {
   margin: 0;
   padding: 2rem;
 }
+
+.live-status {
+  max-width: 40rem;
+}
+
+.badge {
+  margin-left: 0.5rem;
+  padding: 0.1rem 0.5rem;
+  border-radius: 0.75rem;
+  background: #1a7f37;
+  color: #fff;
+  font-size: 0.8rem;
+  vertical-align: middle;
+}
+
+.note {
+  color: GrayText;
+}
+
+.connection.reconnecting,
+.error {
+  color: #b35900;
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.25rem 1rem;
+}
+
+.facts dd {
+  margin: 0;
+}
+
+.facts .online {
+  color: #1a7f37;
+  font-weight: 600;
+}
+
+table {
+  border-collapse: collapse;
+  margin-top: 1rem;
+}
+
+caption {
+  text-align: left;
+  font-weight: 600;
+}
+
+th,
+td {
+  padding: 0.15rem 0.75rem 0.15rem 0;
+  text-align: left;
+  font-variant-numeric: tabular-nums;
+}
