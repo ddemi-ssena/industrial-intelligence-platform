@@ -1,9 +1,12 @@
-# ELT pipeline: Airflow and the raw layer
+# ELT pipeline: Airflow, the raw layer and the dbt models
 
 The `pipeline` compose profile runs Airflow 3.4.1 (LocalExecutor) with a Postgres 18 metadata
 database next to MongoDB. Its one DAG so far, `iip_extract_raw`, copies the MongoDB source of
-truth into the raw Parquet layer under `warehouse/raw/`. dbt (feature 12) builds on that layer.
-The full chain, retries and the quality gate arrive with feature 14.
+truth into the raw Parquet layer under `warehouse/raw/`. A dbt-duckdb project in `dbt/` builds
+staging and intermediate models from that layer into `warehouse/iip.duckdb`
+([dbt models](#dbt-models)). It runs on the host for now. The marts, the data tests and the
+Parquet exports arrive with feature 13; the full chain, retries and the quality gate with
+feature 14.
 
 ## Running it
 
@@ -132,6 +135,92 @@ not a cleaned one:
   can add documents during a run, which the budget already rules out, and the next run catches
   up.
 
+## dbt models
+
+dbt Core 1.12 with dbt-duckdb 1.12 (DuckDB 2.0), installed with the workspace (`uv sync`, as
+dependencies of `services/pipeline`). dbt is the only writer of `warehouse/iip.duckdb`
+(ADR-0001).
+
+### Running it
+
+Run it from the repository root, after an extract (`warehouse/raw/*.parquet` must exist):
+
+```bash
+uv run poe dbt-build     # = uv run dbt build --project-dir dbt --profiles-dir dbt
+```
+
+- **Paths:**
+  - Input: `warehouse/raw/`. Override it with `IIP_RAW_DIR`, or per run with
+    `--vars '{raw_dir: <dir>}'`.
+  - Output: `warehouse/iip.duckdb`. Override it with `IIP_DUCKDB_PATH`.
+  - Both defaults are relative to the repository root.
+- **Missing raw files** fail the build with DuckDB's "No files found" error. Run
+  `iip_extract_raw` first, as described above.
+- **Empty raw files** build empty models.
+- **`dbt/profiles.yml`** is committed. It holds no secret, only the DuckDB path, 2 threads,
+  `TimeZone: UTC` and `memory_limit: 1GB`.
+- **Telemetry:** `dbt_project.yml` turns dbt's anonymous usage telemetry off
+  (`send_anonymous_usage_stats: false`). The `dbt/.user.yml` id file dbt still writes is
+  gitignored.
+- **Memory:** do not run a build together with model training (docs/reports/resources.md).
+
+### Models
+
+Column names are lowercase snake_case. Sensors keep the dataset's spelling, lowercased: `tp2`,
+`tp3`, `h1`, `dv_pressure`, `reservoirs`, `oil_temperature`, `motor_current`, `comp`,
+`dv_eletric`, `towers`, `mpg`, `lps`, `pressure_switch`, `oil_level` and `caudal_impulses`.
+Every column is described in `dbt/models/*/schema.yml`.
+
+| model | materialised | grain | notes |
+|---|---|---|---|
+| `stg_sensor_readings` | view | one row per logical reading | the canonical copy of each `event_id` |
+| `stg_machine_events` | view | one row per `machine_events` document | renamed and typed |
+| `int_sensor_measurements` | table | one row per reading and sensor | 15 rows per reading |
+| `int_machine_daily_metrics` | table | one row per machine, UTC day and sensor | daily statistics |
+
+- **`stg_sensor_readings`** keeps the canonical copy per `event_id`
+  ([ADR-0002](adr/0002-idempotent-timeseries-persistence.md)).
+  - The canonical copy has the lowest `token`, then the lowest `_id`. ObjectId hex has a fixed
+    length, so text order is ObjectId order.
+  - `copy_id` is the kept copy's `_id`. `copy_count` is the number of physical copies seen,
+    normally 1; feature 13's tests use it.
+  - Columns: `event_id`, `machine_id`, `source`, `reading_at` (timestamptz, UTC), `token`
+    (bigint), `processing_version`, `copy_id`, `copy_count`, the 7 analog sensors (double) and
+    the 8 digital sensors (tinyint, 0 or 1).
+- **`stg_machine_events`**
+  - Columns: `machine_event_id` (the `_id`), `machine_id`, `event_type`, `event_at`, `start_at`
+    and `end_at` (timestamptz, nullable), `failure_type`, `severity`, and `source_file`,
+    `source_row`, `source_nr`, `source_failure`, `source_severity` and `source_report`.
+- **`int_sensor_measurements`** has `event_id`, `machine_id`, `reading_at`, `reading_date`,
+  `sensor`, `sensor_kind` (`analog` or `digital`) and `value`.
+  - `value` is a double; digital values are 0.0 or 1.0.
+  - `reading_date` is the **UTC** calendar day of `reading_at`, computed with an explicit
+    `AT TIME ZONE 'UTC'`. A reading at 23:59:50Z and one at 00:00:00Z the next day fall on
+    different days, whatever the session time zone.
+- **`int_machine_daily_metrics`**
+  - Statistics per sensor and day: `reading_count`, `min_value`, `max_value`, `avg_value` and
+    `stddev_value`. The standard deviation is `stddev_samp`, null when the day has a single
+    reading.
+  - `on_ratio` is the share of readings at 1 for digital sensors (equal to `avg_value`). It is
+    null for analog sensors.
+  - Per machine and day, repeated on each sensor row: `day_reading_count`, `first_reading_at`
+    and `last_reading_at`.
+
+The 2026-12-22 snapshot gives these counts:
+
+| model | rows |
+|---|---|
+| `stg_sensor_readings` | 73,456 |
+| `stg_machine_events` | 4 |
+| `int_sensor_measurements` | 1,101,840 |
+| `int_machine_daily_metrics` | 270 (18 UTC days × 15 sensors) |
+
+The build took about a second.
+
+The staging views read the raw files through the relative path `warehouse/raw/...`. Query
+them with the repository root as the working directory. The intermediate tables are stored in
+the DuckDB file and have no such dependency.
+
 ## Tests
 
 - **Unit** (`uv run poe check`): conversions, shape errors, atomic replacement, the manifest
@@ -140,6 +229,14 @@ not a cleaned one:
   `iip_test_<hex>` database, created with the same `sensor_readings` time series options as
   `mongo-init` and dropped afterwards. They need MongoDB from either profile, and are skipped
   without `.env`.
+- **dbt models** (`services/pipeline/tests/test_dbt_models.py`, part of `uv run poe check`):
+  - The tests write small fixture raw files with the extract's own writer into `tmp_path`.
+  - They run `dbt build` in a child process (dbt-duckdb keeps its connection open in the process
+    that ran it) and read the models back with `duckdb`.
+  - They cover duplicate collapse (token before `_id`), types, the UTC day boundary, the daily
+    statistics against values computed by hand, empty inputs, and that the sensor lists in
+    `dbt_project.yml` equal `iip_core.events`.
+  - They need no Docker and never touch `warehouse/`.
 - **The DAG file** is linted by ruff but not typechecked, because Airflow is not installed on
   the host. Check that it imports with
   `docker compose exec airflow-scheduler airflow dags list-import-errors`.

@@ -70,6 +70,7 @@ docker compose --profile pipeline up -d        # MongoDB + Postgres + Airflow; n
 docker compose exec airflow-scheduler airflow dags trigger iip_extract_raw   # after unpausing
 uv run --env-file .env pytest services/pipeline  # extract live tests (throwaway iip_test_* db)
 docker compose --profile pipeline down
+uv run poe dbt-build                           # dbt: warehouse/raw -> warehouse/iip.duckdb
 ```
 
 ## Python tasks
@@ -92,9 +93,10 @@ docker compose --profile pipeline down
 | `services/processor` | Validates, deduplicates and persists events (MongoDB, Redis, DLQ) |
 | `services/scorer` | Online anomaly scoring |
 | `services/api` | FastAPI: history, live state, analytics, SSE |
-| `services/pipeline` | ELT extract: MongoDB into the raw Parquet layer, run by Airflow |
+| `services/pipeline` | ELT: the MongoDB extract into the raw Parquet layer (run by Airflow) and the dbt tooling |
 | `ml/` | Training and evaluation with MLflow |
-| `dbt/`, `airflow/` | ELT models and orchestration (M3) |
+| `dbt/` | dbt-duckdb models: staging and intermediate (docs/pipeline.md) |
+| `airflow/` | Airflow DAGs (M3) |
 | `frontend/` | React + TypeScript dashboard |
 | `infra/compose/` | Container init scripts (topics, collections, indexes) and the Airflow image |
 | `scripts/` | One-off CLIs, e.g. `download_dataset.py` |

@@ -1,0 +1,51 @@
+version: 2
+
+models:
+  - name: int_sensor_measurements
+    description: >
+      One row per (event_id, sensor): the staged readings unpivoted, exactly 15 rows per reading.
+    columns:
+      - name: event_id
+        description: The reading (stg_sensor_readings.event_id).
+      - name: machine_id
+        description: Machine the reading belongs to.
+      - name: reading_at
+        description: Reading time, timestamptz in UTC.
+      - name: reading_date
+        description: UTC calendar day of reading_at, independent of the session time zone.
+      - name: sensor
+        description: Lowercased sensor name, e.g. tp2 or comp.
+      - name: sensor_kind
+        description: analog or digital.
+      - name: value
+        description: The value as double; digital sensors are 0.0 or 1.0.
+
+  - name: int_machine_daily_metrics
+    description: One row per (machine_id, UTC day, sensor) with that day's statistics.
+    columns:
+      - name: machine_id
+        description: Machine.
+      - name: reading_date
+        description: UTC calendar day.
+      - name: sensor
+        description: Lowercased sensor name.
+      - name: sensor_kind
+        description: analog or digital.
+      - name: reading_count
+        description: Readings of this sensor that day.
+      - name: min_value
+        description: Smallest value that day.
+      - name: max_value
+        description: Largest value that day.
+      - name: avg_value
+        description: Mean value that day.
+      - name: stddev_value
+        description: Sample standard deviation; null when the day has a single reading.
+      - name: on_ratio
+        description: Share of readings at 1 (equal to avg_value) for digital sensors; null for analog.
+      - name: day_reading_count
+        description: Distinct readings of the machine that day.
+      - name: first_reading_at
+        description: The machine's first reading that day.
+      - name: last_reading_at
+        description: The machine's last reading that day.

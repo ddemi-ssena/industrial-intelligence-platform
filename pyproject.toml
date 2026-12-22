@@ -25,6 +25,7 @@ lint = { sequence = [{ cmd = "ruff check ." }, { cmd = "ruff format --check ." }
 typecheck = { cmd = "mypy", help = "Static type checking (strict)" }
 test = { cmd = "pytest", help = "Run all Python tests" }
 check = { sequence = ["lint", "typecheck", "test"], help = "Everything CI runs for Python" }
+dbt-build = { cmd = "dbt build --project-dir dbt --profiles-dir dbt", help = "Build the dbt models from warehouse/raw into warehouse/iip.duckdb (docs/pipeline.md)" }
 
 # ---------------------------------------------------------------- ruff
 [tool.ruff]
@@ -52,7 +53,7 @@ files = [
 ]
 
 [[tool.mypy.overrides]]
-module = ["pyarrow", "pyarrow.*"]  # ships no type information
+module = ["pyarrow", "pyarrow.*", "yaml"]  # ship no type information
 ignore_missing_imports = true
 
 # ---------------------------------------------------------------- pytest

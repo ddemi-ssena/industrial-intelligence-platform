@@ -1,0 +1,29 @@
+# dbt-duckdb project for the ELT warehouse (docs/pipeline.md, "dbt models").
+# Run from the repository root: `uv run poe dbt-build`. Raw input comes from the feature 11
+# extract (warehouse/raw/*.parquet); dbt is the only writer of warehouse/iip.duckdb (ADR-0001).
+name: iip
+version: "0.1.0"
+config-version: 2
+profile: iip
+
+flags:
+  send_anonymous_usage_stats: false  # dbt otherwise sends usage telemetry to its servers
+
+model-paths: ["models"]
+target-path: target
+clean-targets: ["target"]
+
+vars:
+  # raw_dir (the folder holding sensor_readings.parquet and machine_events.parquet) is read in
+  # models/sources.yml: `--vars '{raw_dir: ...}'`, else IIP_RAW_DIR, else warehouse/raw. A project
+  # var cannot carry that default, because dbt does not render Jinja in project vars.
+  # Same order as iip_core.events (a pytest keeps them equal), lowercased in the models.
+  analog_sensors: [TP2, TP3, H1, DV_pressure, Reservoirs, Oil_temperature, Motor_current]
+  digital_sensors: [COMP, DV_eletric, Towers, MPG, LPS, Pressure_switch, Oil_level, Caudal_impulses]
+
+models:
+  iip:
+    staging:
+      +materialized: view
+    intermediate:
+      +materialized: table

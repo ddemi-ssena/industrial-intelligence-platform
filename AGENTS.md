@@ -130,6 +130,9 @@ Run Python commands from the repo root and frontend commands from `frontend/`.
   `machine_events` into `warehouse/raw/*.parquet` plus `_manifest.json`; only reads MongoDB)
 - Extract live tests: `uv run --env-file .env pytest services/pipeline` (throwaway `iip_test_*`
   database; skipped without `.env`)
+- Build the dbt models: `uv run poe dbt-build` (from the repo root; `dbt build --project-dir dbt
+  --profiles-dir dbt`; reads `warehouse/raw/*.parquet`, writes `warehouse/iip.duckdb`; override
+  with `IIP_RAW_DIR` / `IIP_DUCKDB_PATH`; models in `dbt/models/`; see `docs/pipeline.md`)
 - Stop: `docker compose --profile core down` (and `docker compose --profile pipeline down`)
 - Validate compose file: `docker compose config -q`
 

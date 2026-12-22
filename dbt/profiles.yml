@@ -1,0 +1,11 @@
+# No secrets: a local DuckDB file. Paths are relative to the repository root, where dbt runs.
+iip:
+  target: dev
+  outputs:
+    dev:
+      type: duckdb
+      path: "{{ env_var('IIP_DUCKDB_PATH', 'warehouse/iip.duckdb') }}"
+      threads: 2
+      settings:
+        TimeZone: UTC
+        memory_limit: 1GB

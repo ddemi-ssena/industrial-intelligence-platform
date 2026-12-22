@@ -42,11 +42,11 @@ def failure(row: int = 1) -> Doc:
 Factory = Callable[..., Doc]
 
 
-@pytest.fixture(name="reading")
+@pytest.fixture(name="reading", scope="session")
 def reading_fixture() -> Factory:
     return reading
 
 
-@pytest.fixture(name="failure")
+@pytest.fixture(name="failure", scope="session")
 def failure_fixture() -> Factory:
     return failure
