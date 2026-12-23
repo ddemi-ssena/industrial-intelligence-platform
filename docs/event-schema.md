@@ -175,8 +175,17 @@ A rejected `sensor.raw` message goes to `sensor.dlq` as this record. Key: the pa
 | `source_topic`, `source_partition`, `source_offset` | where the rejected message was read |
 | `key` | the original key as text, or `null` when absent or not UTF-8 |
 | `original_text` / `original_base64` | the original value: text when it is UTF-8, else base64 (exactly one is present) |
+| `original_truncated`, `original_size` | present only when the value is longer than 65,536 bytes: `true`, and the full value's length in bytes |
 
 No wall-clock fields: reprocessing the same message produces the same bytes.
+
+**Size bound.** At most the first 65,536 bytes of the value are embedded
+(`MAX_ORIGINAL_BYTES` in `iip_core.processing`), so the record stays far below the broker's
+~1 MB message limit even when every byte needs JSON escaping. Whether the value is kept as text
+or base64 is decided on the full value. A text prefix that ends inside a multi-byte character
+drops that partial character. Values up to the limit are embedded whole, with no extra fields.
+If Kafka still refuses an output message (for example a huge original key), the processor stops
+with exit code 1 and the error, instead of crashing; the offset stays uncommitted.
 
 ## data_quality_logs (MongoDB)
 

@@ -196,6 +196,50 @@ def test_none_value_is_recorded_as_empty_text() -> None:
     assert pr.dlq_key(outcome, None) is None
 
 
+def _record(value: bytes) -> tuple[bytes, dict[str, object]]:
+    raw = pr.processor_dlq_record(pr.process_raw(KEY, value), "sensor.raw", 0, 9, KEY, value)
+    return raw, json.loads(raw)
+
+
+def test_an_oversized_text_value_is_truncated_and_stays_small() -> None:
+    value = b"\x01" * 200_000  # valid UTF-8, six bytes per character once JSON-escaped
+    raw, parsed = _record(value)
+    assert len(raw) < 512 * 1024
+    assert parsed["original_text"] == "\x01" * pr.MAX_ORIGINAL_BYTES
+    assert (parsed["original_truncated"], parsed["original_size"]) == (True, 200_000)
+    assert list(parsed)[-3:] == ["original_text", "original_truncated", "original_size"]
+
+
+def test_an_oversized_binary_value_keeps_a_base64_prefix() -> None:
+    value = b"\xff" + bytes(range(256)) * 400  # not UTF-8, 102,401 bytes
+    _, parsed = _record(value)
+    assert "original_text" not in parsed
+    assert base64.b64decode(str(parsed["original_base64"])) == value[: pr.MAX_ORIGINAL_BYTES]
+    assert parsed["original_size"] == len(value) and parsed["original_truncated"] is True
+
+
+def test_a_cut_inside_a_multibyte_character_drops_only_that_character() -> None:
+    value = b"a" * (pr.MAX_ORIGINAL_BYTES - 1) + "€".encode() + b"tail"  # € is 3 bytes
+    _, parsed = _record(value)
+    assert parsed["original_text"] == "a" * (pr.MAX_ORIGINAL_BYTES - 1)
+    assert parsed["original_size"] == len(value)
+
+
+def test_a_value_at_the_limit_is_embedded_whole_without_new_fields() -> None:
+    value = b"b" * pr.MAX_ORIGINAL_BYTES
+    _, parsed = _record(value)
+    assert parsed["original_text"] == value.decode()
+    assert "original_truncated" not in parsed and "original_size" not in parsed
+
+
+def test_a_truncated_record_is_still_a_processor_entry() -> None:
+    raw, parsed = _record(b"\x01" * 200_000)
+    entry = pr.dq_entry(raw)
+    assert entry.stage == "processor"
+    assert [{"field": i.field, "code": i.code} for i in entry.issues] == parsed["issues"]
+    assert entry.record == parsed and entry.record_text is None
+
+
 # ------------------------------------------------------------------ data-quality entries
 
 

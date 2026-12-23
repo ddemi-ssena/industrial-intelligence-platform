@@ -339,8 +339,11 @@ class FakeProducer:
     produced: list[tuple[str, bytes | None, bytes]] = field(default_factory=list)
     polls: int = 0
     callbacks: list[Any] = field(default_factory=list)
+    refuse: KafkaError | None = None
 
     def produce(self, topic: str, *, value: bytes, key: bytes | None, on_delivery: Any) -> None:
+        if self.refuse is not None:
+            raise KafkaException(self.refuse)
         if self.full_for:
             self.full_for -= 1
             raise BufferError("queue full")
@@ -370,6 +373,19 @@ def test_sink_waits_for_queue_space_and_reports_delivery() -> None:
 def test_sink_gives_up_on_full_queue_when_stopped() -> None:
     sink = kio.KafkaSink(FakeProducer(full_for=10**6), FakeStop(stopped=True))
     assert sink.send("sensor.raw", b"k", b"v", lambda _e: None) is False
+
+
+def test_sink_stops_cleanly_when_the_producer_refuses_a_message() -> None:
+    sink = kio.KafkaSink(FakeProducer(refuse=KafkaError(KafkaError.MSG_SIZE_TOO_LARGE)), FakeStop())
+    with pytest.raises(lp.FatalError, match=r"produce to sensor\.dlq refused"):
+        sink.send("sensor.dlq", None, b"v" * 10, lambda _e: None)
+
+
+def test_sink_reports_a_retriable_produce_error_as_transient() -> None:
+    transport = KafkaError(KafkaError._TRANSPORT, retriable=True)
+    sink = kio.KafkaSink(FakeProducer(refuse=transport), FakeStop())
+    with pytest.raises(lp.TransientError):
+        sink.send("sensor.dlq", None, b"v", lambda _e: None)
 
 
 def test_consumer_commits_manually_with_cooperative_assignment() -> None:

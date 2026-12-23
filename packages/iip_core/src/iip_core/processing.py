@@ -41,6 +41,10 @@ ANALOG_BOUNDS: Final[Mapping[str, tuple[float, float]]] = {
     "Motor_current": (-1.0, 50.0),
 }
 
+# The processor DLQ record embeds at most this many bytes of the rejected value, so the record
+# stays far below the broker's ~1 MB message limit even when every byte needs JSON escaping.
+MAX_ORIGINAL_BYTES: Final = 65_536
+
 STAGE_PRODUCER: Final = "producer"
 STAGE_PROCESSOR: Final = "processor"
 STAGE_UNKNOWN: Final = "unknown"
@@ -232,7 +236,8 @@ def processor_dlq_record(
     value: bytes | None,
 ) -> bytes:
     """The processor-stage DLQ value. No wall-clock fields: the same message always
-    produces the same bytes."""
+    produces the same bytes. A value longer than `MAX_ORIGINAL_BYTES` is embedded truncated,
+    with `original_truncated` and its full `original_size`."""
     raw = value or b""
     record: dict[str, object] = {
         "stage": STAGE_PROCESSOR,
@@ -245,11 +250,16 @@ def processor_dlq_record(
         "source_offset": offset,
         "key": _utf8(key),
     }
-    text = _utf8(raw)
-    if text is not None:
-        record["original_text"] = text
+    # Text or base64 is decided on the full value; only the embedded copy is bounded.
+    kept = raw[:MAX_ORIGINAL_BYTES]
+    if _utf8(raw) is not None:
+        # A prefix of valid UTF-8 can only break inside its last character: drop that part.
+        record["original_text"] = kept.decode("utf-8", "ignore")
     else:
-        record["original_base64"] = base64.b64encode(raw).decode("ascii")
+        record["original_base64"] = base64.b64encode(kept).decode("ascii")
+    if len(raw) > MAX_ORIGINAL_BYTES:
+        record["original_truncated"] = True
+        record["original_size"] = len(raw)
     return _dumps(record)
 
 

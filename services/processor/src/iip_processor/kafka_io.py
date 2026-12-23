@@ -196,6 +196,13 @@ class KafkaSink:
                 if self._stop.is_set():
                     return False
                 self._client.poll(RETRY_POLL_S)
+            except KafkaException as exc:
+                # Rejected before queueing (e.g. MSG_SIZE_TOO_LARGE): retrying the same message
+                # cannot succeed, so stop cleanly instead of crashing with a traceback.
+                error = exc.args[0] if exc.args and isinstance(exc.args[0], KafkaError) else None
+                if error is not None and error.retriable():
+                    raise TransientError(f"produce to {topic} failed: {error}") from exc
+                raise FatalError(f"produce to {topic} refused: {error or exc}") from exc
 
     def flush(self, timeout: float) -> int:
         return self._client.flush(timeout)
