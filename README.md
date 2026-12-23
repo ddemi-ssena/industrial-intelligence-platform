@@ -39,6 +39,7 @@ uv run python scripts/download_dataset.py
 uv run python scripts/profile_dataset.py   # regenerates docs/reports/data-profile.md
 uv run python scripts/explore_dataset.py   # regenerates docs/reports/eda-timeseries.md
 uv run python scripts/measure_identity.py  # regenerates docs/reports/event-identity.md
+uv run python scripts/baseline_detector.py # regenerates docs/reports/baseline.md (about 6 min)
 
 # Infrastructure
 cp .env.example .env        # local-only config; never committed

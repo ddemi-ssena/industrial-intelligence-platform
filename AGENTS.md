@@ -72,6 +72,9 @@ Run Python commands from the repo root and frontend commands from `frontend/`.
   `docs/reports/eda-timeseries.md` and its figures; needs the Parquet)
 - Event identity evidence: `uv run python scripts/measure_identity.py`
   (regenerates `docs/reports/event-identity.md`; needs the Parquet)
+- Statistical baseline detector: `uv run python scripts/baseline_detector.py` (regenerates
+  `docs/reports/baseline.md` and writes `data/processed/baseline_scores.parquet`; needs the
+  Parquet; about 6 minutes and 2.3 GB of memory; not alongside dbt or Airflow)
 
 **Python**
 

@@ -9,3 +9,4 @@
 | [Event identity evidence](event-identity.md) | Generated ADR-0004 measurements: timestamp format, collisions, DST date, ID uniqueness |
 | [Resource usage](resources.md) | Memory budget and measurements per milestone |
 | [Time series delete spike](timeseries-delete-spike.md) | Generated ADR-0002 measurement: deleting individual reading copies from a time series collection (M2) |
+| [Statistical baseline detector](baseline.md) | Generated feature 16 results: chronological split, per-state robust z parameters, flag rates in and around the failure windows (M4) |

@@ -579,6 +579,7 @@ dependencies = [
     { name = "iip-core" },
     { name = "iip-dataset" },
     { name = "matplotlib" },
+    { name = "numpy" },
 ]
 
 [package.metadata]
@@ -586,6 +587,7 @@ requires-dist = [
     { name = "iip-core", editable = "packages/iip_core" },
     { name = "iip-dataset", editable = "packages/iip_dataset" },
     { name = "matplotlib", specifier = ">=3.9" },
+    { name = "numpy", specifier = ">=2" },
 ]
 
 [[package]]
