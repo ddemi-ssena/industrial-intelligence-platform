@@ -3,7 +3,7 @@ version: 2
 sources:
   - name: raw
     description: >
-      The raw Parquet layer written by the `iip_extract_raw` DAG (feature 11): a full snapshot
+      The raw Parquet layer written by the extract tasks of the `iip_elt` DAG: a full snapshot
       of MongoDB, one row per physical document, duplicates included (docs/pipeline.md).
     config:
       external_location: "{{ var('raw_dir', env_var('IIP_RAW_DIR', 'warehouse/raw')) }}/{name}.parquet"

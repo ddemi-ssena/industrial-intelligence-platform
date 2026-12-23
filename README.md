@@ -67,7 +67,7 @@ docker compose --profile core down
 
 # ELT (docs/pipeline.md): Airflow on http://127.0.0.1:8080 (login admin, password from .env)
 docker compose --profile pipeline up -d        # MongoDB + Postgres + Airflow; no Kafka/Redis
-docker compose exec airflow-scheduler airflow dags trigger iip_extract_raw   # after unpausing
+docker compose exec airflow-scheduler airflow dags trigger iip_elt   # extract + dbt + gate; after unpausing
 uv run --env-file .env pytest services/pipeline  # extract live tests (throwaway iip_test_* db)
 docker compose --profile pipeline down
 uv run poe dbt-build                           # dbt + quality tests: raw -> iip.duckdb, marts/*.parquet

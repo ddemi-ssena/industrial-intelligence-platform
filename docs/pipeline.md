@@ -1,12 +1,11 @@
 # ELT pipeline: Airflow, the raw layer and the dbt models
 
 The `pipeline` compose profile runs Airflow 3.4.1 (LocalExecutor) with a Postgres 18 metadata
-database next to MongoDB. Its one DAG so far, `iip_extract_raw`, copies the MongoDB source of
-truth into the raw Parquet layer under `warehouse/raw/`. A dbt-duckdb project in `dbt/` builds
-staging and intermediate models from that layer into `warehouse/iip.duckdb`
-([dbt models](#dbt-models)). It runs on the host for now. The marts, the data tests and the
-Parquet exports arrive with feature 13; the full chain, retries and the quality gate with
-feature 14.
+database next to MongoDB. Its one DAG, `iip_elt`, runs the whole ELT chain: it copies the
+MongoDB source of truth into the raw Parquet layer under `warehouse/raw/`, then runs the dbt-duckdb
+project in `dbt/` ([dbt models](#dbt-models)), which builds `warehouse/iip.duckdb`, tests every
+layer and exports the marts to `warehouse/marts/`. A quality gate task decides whether the run
+passed. The same dbt project also runs on the host (`uv run poe dbt-build`).
 
 ## Running it
 
@@ -34,14 +33,16 @@ feature 14.
    docker compose --profile pipeline ps       # every long-running service "healthy"
    ```
 
-   The first run builds the `iip-airflow:3.4.1` image from `infra/compose/airflow/`.
+   The first run builds the `iip-airflow:3.4.1` image from `infra/compose/airflow/`. If
+   compose's builder asks for extra privileges, build it directly with
+   `docker build -t iip-airflow:3.4.1 infra/compose/airflow`.
 4. Open http://127.0.0.1:8080 and log in as `admin` with `AIRFLOW_ADMIN_PASSWORD`.
-5. `iip_extract_raw` starts paused. Unpause it and trigger it in the UI, or from the CLI:
+5. `iip_elt` starts paused. Unpause it and trigger it in the UI, or from the CLI:
 
    ```bash
-   docker compose exec airflow-scheduler airflow dags unpause iip_extract_raw
-   docker compose exec airflow-scheduler airflow dags trigger iip_extract_raw
-   docker compose exec airflow-scheduler airflow dags list-runs iip_extract_raw
+   docker compose exec airflow-scheduler airflow dags unpause iip_elt
+   docker compose exec airflow-scheduler airflow dags trigger iip_elt
+   docker compose exec airflow-scheduler airflow dags list-runs iip_elt
    ```
 
    Unpausing also creates the latest `@daily` run (`catchup=False` keeps it to one), so expect
@@ -55,8 +56,15 @@ feature 14.
 - **Image.** `infra/compose/airflow/Dockerfile` extends `apache/airflow:3.4.1-python3.12`. The
   base image already ships pyarrow 25.0.1, so only `pymongo==4.20.2` is added, pinned by
   Airflow's constraints file.
+- **dbt.** The image has its own virtualenv at `/opt/dbt-venv` with `dbt-core==1.12.8`,
+  `dbt-duckdb==1.12.0` and `duckdb==2.0.1`, the versions in `uv.lock` (a pytest keeps them
+  equal). A separate venv keeps dbt's pins away from Airflow's. Usage telemetry is off
+  (`DBT_SEND_ANONYMOUS_USAGE_STATS=false`).
 - **Code.** The containers mount the extract code (`services/pipeline/src`) and `iip_core`
-  read-only on `PYTHONPATH`. `./warehouse` is mounted read-write at `/opt/iip/warehouse`.
+  read-only on `PYTHONPATH`, and the dbt project read-only at `/opt/iip/dbt`. dbt writes its
+  `target/` and `logs/` into a temporary folder, never into the mount. `./warehouse` is
+  mounted read-write at `/opt/iip/warehouse`, and `IIP_RAW_DIR`, `IIP_DUCKDB_PATH` and
+  `IIP_MARTS_DIR` point into it.
 - **Login.** The simple auth manager has one user, `admin`. The image's entrypoint
   (`iip-entrypoint.sh`) writes its passwords file (mode 600) from `AIRFLOW_ADMIN_PASSWORD`
   inside the container, so the password never appears on a command line or in a log.
@@ -66,19 +74,94 @@ feature 14.
 - **MongoDB access.** The extract reads MongoDB with the `MONGO_ROOT_*` credentials from `.env`,
   at host `mongo`. It never writes to MongoDB.
 
-## The DAG `iip_extract_raw`
+## The DAG `iip_elt`
 
-`airflow/dags/extract_raw.py` only wires tasks together; the logic is in `iip_pipeline`
-(`services/pipeline`, tested on the host).
+`airflow/dags/elt.py` only wires tasks together; the logic is in `iip_pipeline`
+(`services/pipeline`, tested on the host: `extract.py` and `elt.py`).
 
-| task | does |
-|---|---|
-| `extract_sensor_readings` | snapshots `sensor_readings` into `sensor_readings.parquet` |
-| `extract_machine_events` | snapshots `machine_events` into `machine_events.parquet` |
-| `write_manifest` | runs only when both succeeded; writes `_manifest.json` with both row counts |
+```text
+extract_sensor_readings --+
+                          +--> write_manifest --> dbt_build --> quality_gate
+extract_machine_events ---+
+```
 
-- Schedule: `@daily`, `catchup=False`, paused at creation, `max_active_runs=1`, `retries=0`.
+| task | does | retries | timeout |
+|---|---|---|---|
+| `extract_sensor_readings` | snapshots `sensor_readings` into `sensor_readings.parquet` | 2 | 30 min |
+| `extract_machine_events` | snapshots `machine_events` into `machine_events.parquet` | 2 | 30 min |
+| `write_manifest` | runs only when both succeeded; writes `_manifest.json` with both row counts | 2 | none |
+| `dbt_build` | runs `dbt build` (models, tests, mart exports) and returns a summary | 2 | 20 min |
+| `quality_gate` | passes or fails the run from that summary and the extracted reading count | 0 | none |
+
+- Schedule: `@daily`, `catchup=False`, paused at creation, `max_active_runs=1`. Retries wait
+  1 minute.
 - The documents are streamed in batches of 10,000 rows, so memory stays bounded.
+- `iip_elt` replaced the earlier extract-only DAG `iip_extract_raw` (feature 11). Airflow keeps
+  that DAG's old runs in its metadata and lists it until it notices the file is gone.
+
+### Retries and the quality gate
+
+Retries are for problems that may go away: MongoDB not reachable, dbt crashing, a timeout. A
+data quality failure is not one of them.
+
+- **`dbt_build`** runs `/opt/dbt-venv/bin/dbt build` as a child process, streams its output
+  into the task log, and reads dbt's `run_results.json`.
+
+  | dbt exit | meaning | task outcome |
+  |---|---|---|
+  | 0 | everything passed (warnings allowed) | succeeds with the summary |
+  | 1 | a test or model failed | succeeds with the summary; the gate fails the run |
+  | anything else, or no results file | dbt crashed or could not start | `DbtCrashError`; retried |
+
+  The summary (an XCom) holds `exit_code`, the count per dbt status (`success`, `pass`, `warn`,
+  `fail`, `error`, `skipped`), the sorted `failing` and `warnings` node ids, and
+  `elapsed_seconds`. An unknown status counts as failing.
+- **`quality_gate`** never retries. The run **fails** on any failing, erroring or skipped node,
+  on a dbt exit other than 0, or when the extract found zero readings. The error lists every
+  failing node. **Warnings pass**: the duplicate-copy warning is logged with its node id but
+  does not fail the run. A passing run logs, for example:
+
+  ```text
+  quality gate passed: 78 pass, 8 success, 0 warn; 73456 readings
+  ```
+
+### When a run fails
+
+- Nothing is written to MongoDB (it is only read) or Redis.
+- **A failed extract** leaves the previous raw file in place and skips the manifest, dbt and
+  the gate ([failure behaviour](#failure-behaviour)).
+- **A failed data test** skips every model downstream of it, so those models, and their mart
+  exports, keep the previous build's version. The raw snapshot of the failed run stays, and
+  the manifest names it. Look at the `quality_gate` log for the failing node ids and the
+  `dbt_build` log for dbt's own output. Then fix the data at the source, for example with
+  `iip-reconcile` (docs/mongodb.md), and rerun.
+- **A crashed dbt** is retried twice. After that, the run fails at `dbt_build`, and the gate
+  does not run.
+
+### Manual reruns
+
+Every task is safe to repeat: each extract replaces a full snapshot, and dbt rebuilds every
+model.
+
+- **Full rerun:** trigger a new run with
+  `docker compose exec airflow-scheduler airflow dags trigger iip_elt`, or use the UI.
+- **From dbt onwards**, for example after fixing a dbt problem, without extracting again:
+
+  ```bash
+  docker compose exec airflow-scheduler airflow tasks clear iip_elt -t '^dbt_build$' -d -y
+  ```
+
+  `-d` also clears `quality_gate`, which then reads the earlier extract's reading count. Without
+  `--start-date`/`--end-date` this clears the task in **every** run of the DAG, and
+  `max_active_runs=1` reruns them one after the other. In the UI, clear `dbt_build` with
+  "Downstream" on a single run instead.
+
+### Running dbt on the host and in Airflow
+
+`iip.duckdb` has one writer at a time (ADR-0001). Do not run `uv run poe dbt-build` while
+`iip_elt` runs. After an Airflow build, the mart views in `iip.duckdb` point to container paths
+(`/opt/iip/warehouse/marts/...`). Read the Parquet files directly from the host, or run the
+host build, which points them back.
 
 ## The raw layer (`warehouse/raw/`, not committed)
 
@@ -127,8 +210,8 @@ not a cleaned one:
   - Two overlapping writers never share a temporary file.
   - Only a killed task, for example a container stopped past its 30 s grace period, can leave a
     `*.tmp` file behind. The real files are unaffected, and the leftover is safe to delete.
-- **No manifest after a failure.** When either extract fails, `write_manifest` does not run, so
-  the manifest still names the last complete run.
+- **No manifest after a failure.** When either extract fails (after its retries),
+  `write_manifest` does not run, so the manifest still names the last complete run.
 - **Not replaced together.** Each file is replaced atomically on its own, but the pair is not.
   Consumers read the manifest to know which run produced them.
 - **Live collection.** The extract reads a live collection. A processor running at the same time
@@ -157,8 +240,8 @@ uv run poe dbt-build     # = uv run dbt build --project-dir dbt --profiles-dir d
     The folder must exist: DuckDB does not create it. The default folder is kept in git through
     `warehouse/marts/.gitkeep`; create an override folder yourself.
   - Both defaults are relative to the repository root.
-- **Missing raw files** fail the build with DuckDB's "No files found" error. Run
-  `iip_extract_raw` first, as described above.
+- **Missing raw files** fail the build with DuckDB's "No files found" error. Run `iip_elt`
+  first, as described above.
 - **Empty raw files** build empty models.
 - **`dbt/profiles.yml`** is committed. It holds no secret, only the DuckDB path, 2 threads,
   `TimeZone: UTC` and `memory_limit: 1GB`.
@@ -271,8 +354,8 @@ are used, so the build needs no `dbt deps` and no network.
 **A failing test** (error severity) makes `dbt build` exit non-zero and prints the test's name,
 for example one starting with `in_range_stg_sensor_readings_tp2`. dbt skips every model downstream of
 the failed node, so the earlier exports stay in place until a build passes. Nothing is written
-to MongoDB or Redis. The ELT orchestration (feature 14) uses this exit code as its quality
-gate.
+to MongoDB or Redis. In Airflow, `quality_gate` turns that result into a failed run
+([retries and the quality gate](#retries-and-the-quality-gate)).
 
 ### Snapshot counts
 
@@ -313,6 +396,11 @@ dependency.
     inputs, and that the sensor lists and analog bounds in `dbt_project.yml` equal `iip_core`.
   - They check the duplicate-copy warning and that an out-of-range reading fails the build.
   - They need no Docker and never touch `warehouse/`.
+- **ELT step and gate** (`services/pipeline/tests/test_elt.py`, part of `uv run poe check`): the
+  summary and gate rules for every dbt status, real dbt runs on fixture files (a clean build
+  passes; an out-of-range reading gives a summary the gate rejects; a missing project or dbt
+  binary is a crash), and that the Airflow image pins the `uv.lock` dbt and duckdb versions.
 - **The DAG file** is linted by ruff but not typechecked, because Airflow is not installed on
   the host. Check that it imports with
-  `docker compose exec airflow-scheduler airflow dags list-import-errors`.
+  `docker compose exec airflow-scheduler airflow dags list-import-errors`, and list its tasks
+  with `airflow tasks list iip_elt`.

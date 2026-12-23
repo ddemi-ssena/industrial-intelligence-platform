@@ -46,8 +46,14 @@ x-airflow-common: &airflow-common
     MONGO_HOST: mongo
     MONGO_PORT: "27017"
     IIP_RAW_DIR: /opt/iip/warehouse/raw
+    # The dbt_build task: the project mounted read-only below, dbt from the image's own venv.
+    IIP_DBT_BIN: /opt/dbt-venv/bin/dbt
+    IIP_DBT_PROJECT_DIR: /opt/iip/dbt
+    IIP_DUCKDB_PATH: /opt/iip/warehouse/iip.duckdb
+    IIP_MARTS_DIR: /opt/iip/warehouse/marts
   volumes:
     - ./airflow/dags:/opt/airflow/dags:ro
+    - ./dbt:/opt/iip/dbt:ro
     - ./services/pipeline/src:/opt/iip/pipeline:ro
     - ./packages/iip_core/src:/opt/iip/core:ro
     - ./warehouse:/opt/iip/warehouse
@@ -244,7 +250,9 @@ services:
         condition: service_healthy
       airflow-api-server:
         condition: service_healthy
-    mem_limit: 1536m
+    # The tasks run in here, dbt_build included: a full iip_elt run peaked at ~1.32 GiB, too close
+    # to the earlier 1.5 GiB (docs/reports/resources.md).
+    mem_limit: 2g
     healthcheck:
       test: ["CMD-SHELL", 'airflow jobs check --job-type SchedulerJob --hostname "$${HOSTNAME}"']
       interval: 30s

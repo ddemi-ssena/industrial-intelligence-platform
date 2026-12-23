@@ -125,9 +125,11 @@ Run Python commands from the repo root and frontend commands from `frontend/`.
   3.4.1 on http://127.0.0.1:8080, login `admin` with `AIRFLOW_ADMIN_PASSWORD`; no Kafka or Redis,
   so stop them first with `docker compose stop kafka redis`; every compose command needs the
   `AIRFLOW_*` variables in `.env`; see `docs/pipeline.md`)
-- Run the raw extract: `docker compose exec airflow-scheduler airflow dags trigger iip_extract_raw`
-  (after `airflow dags unpause iip_extract_raw`; full snapshot of `sensor_readings` and
-  `machine_events` into `warehouse/raw/*.parquet` plus `_manifest.json`; only reads MongoDB)
+- Run the ELT chain: `docker compose exec airflow-scheduler airflow dags trigger iip_elt` (after
+  `airflow dags unpause iip_elt`; full snapshot of `sensor_readings` and `machine_events` into
+  `warehouse/raw/*.parquet` plus `_manifest.json`, then `dbt build` into `warehouse/iip.duckdb`
+  and `warehouse/marts/*.parquet`, then the quality gate; only reads MongoDB; rerun from dbt with
+  `airflow tasks clear iip_elt -t '^dbt_build$' -d -y`; see `docs/pipeline.md`)
 - Extract live tests: `uv run --env-file .env pytest services/pipeline` (throwaway `iip_test_*`
   database; skipped without `.env`)
 - Build the dbt models: `uv run poe dbt-build` (from the repo root; `dbt build --project-dir dbt
