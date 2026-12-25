@@ -64,7 +64,7 @@ uv run --env-file .env iip-scorer              # anomalies to machine_events, se
 uv run --env-file .env iip-load-events         # failure intervals into machine_events
 
 # Live API and dashboard (docs/api.md): API on http://127.0.0.1:8100, dashboard on :5173
-uv run --env-file .env iip-api                 # machines, readings, anomalies, trends, summary, stream
+uv run --env-file .env iip-api                 # machines, readings, anomalies, analytics, models, stream
 cd frontend && npm run dev                     # proxies /api to the API
 docker compose --profile core down
 

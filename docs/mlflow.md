@@ -98,6 +98,14 @@ project package has to be installed. Install scikit-learn at the exact version i
 Changing `MODEL_INPUTS`, `comp_age_s` or the output columns breaks the scorer. Do it only in
 the same change as the scorer.
 
+### Read by the API
+
+`GET /api/models/performance` ([api.md](api.md#get-apimodelsperformance)) lists every version of
+`iip_anomaly_detector` with its run's `family` param and metrics, and marks the `champion`. It
+only reads the registry. It takes the aliases from the registered model, because MLflow 3.19's
+version search returns every version with empty `aliases`. Renaming the `family` param or a
+metric changes what the API returns.
+
 ## Live test
 
 ```bash

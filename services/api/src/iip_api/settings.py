@@ -1,7 +1,7 @@
 """Settings from the environment (`.env`), and the clients built from them.
 
-The API only reads: Redis for the live state (docs/redis.md) and MongoDB, for now only to report
-health. The password never appears in `repr`, a log line or a command line.
+The API only reads: Redis for the live state (docs/redis.md), MongoDB, the mart exports and the
+MLflow registry. The password never appears in `repr`, a log line or a command line.
 """
 
 from collections.abc import Mapping
@@ -36,12 +36,14 @@ class Settings:
     mongo_database: str
     redis_db: int = 0  # live tests use database 15
     marts_dir: Path = DEFAULT_MARTS_DIR
+    mlflow_tracking_uri: str | None = None  # unset: /api/models/performance answers 503
 
     def __repr__(self) -> str:  # never show the password, even in a traceback
         return (
             f"Settings(redis_port={self.redis_port}, redis_db={self.redis_db}, "
             f"mongo_username={self.mongo_username!r}, mongo_port={self.mongo_port}, "
-            f"mongo_database={self.mongo_database!r}, marts_dir={str(self.marts_dir)!r})"
+            f"mongo_database={self.mongo_database!r}, marts_dir={str(self.marts_dir)!r}, "
+            f"mlflow_tracking_uri={self.mlflow_tracking_uri!r})"
         )
 
 
@@ -64,6 +66,7 @@ def settings_from_env(env: Mapping[str, str]) -> Settings:
         mongo_port=_port(env, "MONGO_PORT", DEFAULT_MONGO_PORT),
         mongo_database=env.get("MONGO_DATABASE") or DEFAULT_DATABASE,
         marts_dir=Path(env.get("IIP_MARTS_DIR") or DEFAULT_MARTS_DIR),
+        mlflow_tracking_uri=env.get("MLFLOW_TRACKING_URI", "").strip() or None,
     )
 
 

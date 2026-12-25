@@ -1,7 +1,7 @@
 """The FastAPI app: `/api/health`, the machine list, details, stored readings and live status
 under `/api/machines`, `/api/anomalies`, the dashboard summary and daily trends from the mart
-exports, and the `/api/stream` SSE relay (docs/api.md). Clients are injected so tests can pass
-fakes; the app only reads."""
+exports, model performance from the MLflow registry, and the `/api/stream` SSE relay
+(docs/api.md). Clients are injected so tests can pass fakes; the app only reads."""
 
 import logging
 from collections.abc import AsyncIterator
@@ -21,7 +21,7 @@ from redis import Redis
 from redis.asyncio import Redis as AsyncRedis
 from redis.exceptions import RedisError
 
-from iip_api import __version__, anomalies, history, live, marts
+from iip_api import __version__, anomalies, history, live, marts, models
 from iip_api.settings import DEFAULT_DATABASE, DEFAULT_MARTS_DIR
 
 UNAVAILABLE = "live state unavailable"
@@ -31,6 +31,8 @@ HISTORY_INVALID = "stored readings are invalid; run iip-reconcile"
 ANOMALIES_INVALID = "stored anomalies are invalid"
 MARTS_MISSING = "analytics not built; run the ELT chain"
 MARTS_UNAVAILABLE = "analytics unavailable"
+REGISTRY_MISSING = "model registry not configured; set MLFLOW_TRACKING_URI"
+REGISTRY_UNAVAILABLE = "model registry unavailable"
 DATE_PATTERN = r"^\d{4}-\d{2}-\d{2}$"
 WIRE_PATTERN = r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$"
 MAX_LIMIT = 1000
@@ -142,6 +144,23 @@ class HistorySummary(BaseModel):
     updated_at: str
 
 
+class ModelVersion(BaseModel):
+    version: str
+    aliases: list[str]
+    is_champion: bool
+    status: str
+    created_at: str
+    run_id: str | None
+    family: str | None
+    metrics: dict[str, float | None]
+
+
+class ModelPerformance(BaseModel):
+    model_name: str
+    champion_version: str | None
+    versions: list[ModelVersion]
+
+
 class Summary(BaseModel):
     live: LiveSummary | None
     history: HistorySummary | None
@@ -165,6 +184,7 @@ def create_app(
     marts_dir: Path = DEFAULT_MARTS_DIR,
     channel: str = live.CHANNEL,
     keepalive_s: float = live.KEEPALIVE_S,
+    registry: models.Registry | None = None,
 ) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -409,6 +429,20 @@ def create_app(
         if live_part is None and history_part is None:
             response.status_code = 503
         return {"live": live_part, "history": history_part, "errors": errors}
+
+    @app.get(
+        "/api/models/performance",
+        response_model=ModelPerformance,
+        responses={503: {"description": f"{REGISTRY_MISSING}, or {REGISTRY_UNAVAILABLE}"}},
+    )
+    def model_performance() -> dict[str, Any]:
+        if registry is None:
+            raise HTTPException(503, REGISTRY_MISSING)
+        try:
+            return models.performance(registry)
+        except models.RegistryUnavailableError as exc:
+            log.warning("models: MLflow %s", exc)
+            raise HTTPException(503, REGISTRY_UNAVAILABLE) from exc
 
     @app.get(
         "/api/machines/{machine_id}/status",

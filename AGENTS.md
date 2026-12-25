@@ -131,12 +131,14 @@ Run Python commands from the repo root and frontend commands from `frontend/`.
   `/api/machines/{machine_id}` with `/readings` (MongoDB history, paginated) and `/status` (Redis
   live state), `/api/anomalies` (paginated), `/api/analytics/trends` and `/api/dashboard/summary`
   (the mart Parquet exports in `IIP_MARTS_DIR`, default `warehouse/marts`, plus Redis for the
-  summary), and the `/api/stream` SSE relay of reading and anomaly events on
+  summary), `/api/models/performance` (the MLflow registry through `MLFLOW_TRACKING_URI`), and
+  the `/api/stream` SSE relay of reading and anomaly events on
   http://127.0.0.1:8100; `--port` changes the port; the frontend dev server proxies `/api` to it;
   see `docs/api.md`)
 - API live tests: `uv run --env-file .env pytest services/api` (Redis database 15, a private
-  pub/sub channel, and readings and anomalies paged from a throwaway `iip_test_*` database;
-  skipped without `.env`)
+  pub/sub channel, readings and anomalies paged from a throwaway `iip_test_*` database, and a
+  throwaway `iip_test_*` registered model in MLflow when the `ml` profile is up; skipped without
+  `.env`)
 - Start the ELT profile: `docker compose --profile pipeline up -d` (MongoDB, Postgres and Airflow
   3.4.1 on http://127.0.0.1:8080, login `admin` with `AIRFLOW_ADMIN_PASSWORD`; no Kafka or Redis,
   so stop them first with `docker compose stop kafka redis`; every compose command needs the

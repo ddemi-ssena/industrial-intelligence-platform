@@ -11,6 +11,7 @@ from collections.abc import Mapping, Sequence
 from typing import Final
 
 import uvicorn
+from mlflow.tracking import MlflowClient
 
 from iip_api import settings as st
 from iip_api.app import create_app
@@ -18,6 +19,12 @@ from iip_api.app import create_app
 HOST: Final = "127.0.0.1"  # local only; never bind to all interfaces
 DEFAULT_PORT: Final = 8100  # not 8000: SSE on 8000 was held ~15 s here (docs/api.md)
 SHUTDOWN_GRACE_S: Final = 3  # open SSE streams never end on their own
+# MLflow retries an unreachable server for about two minutes by default; a request should get
+# its 503 within seconds instead. An explicit setting in the environment wins.
+MLFLOW_DEFAULTS: Final = {
+    "MLFLOW_HTTP_REQUEST_MAX_RETRIES": "0",
+    "MLFLOW_HTTP_REQUEST_TIMEOUT": "5",
+}
 
 log = logging.getLogger("iip_api")
 
@@ -33,10 +40,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         prog="iip-api",
         description=(
             "Serve the read-only API on 127.0.0.1: /api/health, /api/machines (readings, "
-            "status), /api/anomalies, /api/analytics/trends, /api/dashboard/summary and the "
-            "/api/stream SSE relay. Settings come from MONGO_ROOT_USERNAME, "
-            "MONGO_ROOT_PASSWORD, MONGO_PORT, MONGO_DATABASE, REDIS_PORT and IIP_MARTS_DIR; "
-            "run with `uv run --env-file .env iip-api`."
+            "status), /api/anomalies, /api/analytics/trends, /api/dashboard/summary, "
+            "/api/models/performance and the /api/stream SSE relay. Settings come from "
+            "MONGO_ROOT_USERNAME, MONGO_ROOT_PASSWORD, MONGO_PORT, MONGO_DATABASE, REDIS_PORT, "
+            "IIP_MARTS_DIR and MLFLOW_TRACKING_URI; run with `uv run --env-file .env iip-api`."
         ),
     )
     parser.add_argument("--port", type=_port, default=DEFAULT_PORT, help="default 8100")
@@ -51,12 +58,16 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
     except ValueError as exc:
         log.error("%s", exc)
         return 1
+    for name, value in MLFLOW_DEFAULTS.items():
+        os.environ.setdefault(name, value)
+    uri = settings.mlflow_tracking_uri
     app = create_app(
         st.make_redis(settings),
         st.make_async_redis(settings),
         st.make_mongo(settings),
         database=settings.mongo_database,
         marts_dir=settings.marts_dir,
+        registry=None if uri is None else MlflowClient(tracking_uri=uri),
     )
     uvicorn.run(app, host=HOST, port=args.port, timeout_graceful_shutdown=SHUTDOWN_GRACE_S)
     return 0

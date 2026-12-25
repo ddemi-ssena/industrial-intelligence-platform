@@ -22,11 +22,14 @@ cd frontend && npm run dev                  # dashboard on http://localhost:5173
 - **Address:** it binds to `127.0.0.1` only. There is no auth and no CORS, because the Vite dev
   and preview servers proxy `/api`, so the dashboard is same-origin.
 - **Settings:** `MONGO_ROOT_USERNAME` and `MONGO_ROOT_PASSWORD` are required. `MONGO_PORT`,
-  `MONGO_DATABASE`, `REDIS_PORT` and `IIP_MARTS_DIR` (the mart exports, default `warehouse/marts`)
-  are optional. Invalid settings exit 1 with a hint. The
-  password never appears in a log line.
+  `MONGO_DATABASE`, `REDIS_PORT`, `IIP_MARTS_DIR` (the mart exports, default `warehouse/marts`)
+  and `MLFLOW_TRACKING_URI` (the `ml` profile's registry) are optional. Invalid settings exit 1
+  with a hint. The password never appears in a log line.
 - **Dependencies down:** the API starts even when Redis or MongoDB is down; `/api/health` then
-  reports `degraded`. Each Redis and MongoDB call times out after about 2 s.
+  reports `degraded`. Each Redis and MongoDB call times out after about 2 s. MLflow calls
+  time out after 5 s without a retry: `iip-api` sets `MLFLOW_HTTP_REQUEST_TIMEOUT=5` and
+  `MLFLOW_HTTP_REQUEST_MAX_RETRIES=0` unless the environment already sets them (MLflow's own
+  defaults retry for about two minutes). A refused connection answers 503 in about 2 s.
 - **Redis connection:** it connects as `iip-api`, so `iip-live-state --rebuild` (which refuses
   while `iip-processor` is connected) is not blocked by it.
 
@@ -306,6 +309,51 @@ iip-live-state`. `errors.history` is `analytics not built; run the ELT chain` (a
 exist) or `analytics unavailable` (a mart file cannot be read). Empty marts give zeros and `null`
 times, not an error.
 
+## `GET /api/models/performance`
+
+Every registered version of `iip_anomaly_detector`, with its run's metrics, read from the MLflow
+registry ([mlflow.md](mlflow.md#anomaly-models-and-the-champion)). It takes no parameters and
+never writes to MLflow.
+
+```json
+{
+  "model_name": "iip_anomaly_detector",
+  "champion_version": "1",
+  "versions": [
+    {"version": "2", "aliases": [], "is_champion": false, "status": "READY",
+     "created_at": "2026-12-25T12:20:50.934Z", "run_id": "f896cbc6...", "family": "lof",
+     "metrics": {"event_recall": 1.0, "false_positive_rate": 0.081, "threshold": 2.036, "...": 0}},
+    {"version": "1", "aliases": ["champion"], "is_champion": true, "status": "READY",
+     "created_at": "2026-12-25T12:18:16.407Z", "run_id": "531dbe8a...",
+     "family": "isolation_forest",
+     "metrics": {"event_recall": 1.0, "false_positive_rate": 0.008, "threshold": 0.6997, "...": 0}}
+  ]
+}
+```
+
+| Field | Source |
+|---|---|
+| `champion_version` | the version the `champion` alias points to, or `null` when no version has it |
+| `version` | the registry's version number, as a string |
+| `aliases` | the version's aliases, sorted; `is_champion` is `champion` in `aliases` |
+| `status` | the registry's status as stored: `READY`, `PENDING_REGISTRATION` or `FAILED_REGISTRATION` |
+| `created_at` | when the version was registered, UTC ISO-8601 with milliseconds |
+| `run_id` | the run that produced the version, or `null` |
+| `family` | the run's `family` param (`isolation_forest`, `lof`), or `null` |
+| `metrics` | every metric of the run by name, latest value ([mlflow.md](mlflow.md#anomaly-models-and-the-champion) lists them). A NaN or infinite value is `null` |
+
+- **Order:** highest version first. There is no paging: each training run adds two versions.
+- **Missing run:** a version whose run was deleted keeps `run_id`, with `family: null` and
+  `metrics: {}`.
+- **No registered model:** 200 with `champion_version: null` and `versions: []`.
+- **Freshness:** each request reads the registry: one call for the aliases, one for the versions
+  and one per version for its run. Nothing is cached, so a moved alias shows at once.
+
+| Status | `detail` | When |
+|---|---|---|
+| 503 | `model registry not configured; set MLFLOW_TRACKING_URI` | `MLFLOW_TRACKING_URI` is unset or blank |
+| 503 | `model registry unavailable` | MLflow cannot be reached, times out, or answers with another error |
+
 ## `GET /api/stream`
 
 This is a Server-Sent Events stream (`text/event-stream`, `Cache-Control: no-cache`) that relays
@@ -342,11 +390,14 @@ data: {"anomaly_count": 1298, "anomaly_id": "anomaly:mp3-...", "event_id": "mp3-
 
 ```bash
 uv run poe test                                 # unit tests with fake clients
-uv run --env-file .env pytest services/api      # plus live tests (core profile up)
+uv run --env-file .env pytest services/api      # plus live tests (core and ml profiles up)
 ```
 
 The live tests use Redis database 15, a private pub/sub channel and a throwaway `iip_test_<hex>`
 MongoDB database with a `sensor_readings` time series and a `machine_events` collection, which they
 drop. They never touch Redis
 database 0, the real `live:events` channel, or the `iip` data. The analytics and summary tests
-write mart Parquet files into pytest's temporary folder; no test reads `warehouse/`.
+write mart Parquet files into pytest's temporary folder; no test reads `warehouse/`. The model
+performance live test registers two versions of a throwaway `iip_test_<hex>` model in MLflow and
+deletes it afterwards; it never touches `iip_anomaly_detector`, and it is skipped without
+`MLFLOW_TRACKING_URI`.

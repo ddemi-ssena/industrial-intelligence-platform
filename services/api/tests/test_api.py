@@ -1,5 +1,6 @@
 """Unit tests of the settings, `/api/health` and `/api/machines/{id}/status`, with fake clients."""
 
+import os
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -141,6 +142,31 @@ def test_bad_settings_exit_1_without_a_traceback(
     assert cli.main([], env) == 1
     assert message in caplog.text
     assert "Traceback" not in caplog.text and SECRET not in caplog.text
+
+
+def test_the_tracking_uri_is_optional_and_blank_means_unset() -> None:
+    assert st.settings_from_env(ENV).mlflow_tracking_uri is None
+    assert st.settings_from_env({**ENV, "MLFLOW_TRACKING_URI": "  "}).mlflow_tracking_uri is None
+    uri = "http://127.0.0.1:5000"
+    settings = st.settings_from_env({**ENV, "MLFLOW_TRACKING_URI": uri})
+    assert settings.mlflow_tracking_uri == uri and uri in repr(settings)
+
+
+@pytest.mark.parametrize("uri", [None, "http://127.0.0.1:5000"])
+def test_the_cli_sets_fast_mlflow_defaults_only_when_absent(
+    monkeypatch: pytest.MonkeyPatch, uri: str | None
+) -> None:
+    monkeypatch.delenv("MLFLOW_HTTP_REQUEST_MAX_RETRIES", raising=False)
+    monkeypatch.setenv("MLFLOW_HTTP_REQUEST_TIMEOUT", "30")
+    apps: list[Any] = []
+    monkeypatch.setattr("uvicorn.run", lambda app, **_: apps.append(app))
+    env = ENV if uri is None else {**ENV, "MLFLOW_TRACKING_URI": uri}
+    assert cli.main([], env) == 0
+    assert os.environ["MLFLOW_HTTP_REQUEST_MAX_RETRIES"] == "0"
+    assert os.environ["MLFLOW_HTTP_REQUEST_TIMEOUT"] == "30"  # an explicit setting wins
+    response = TestClient(apps[0]).get("/api/models/performance")
+    if uri is None:
+        assert response.json()["detail"].startswith("model registry not configured")
 
 
 def test_the_port_option_rejects_a_non_port() -> None:
