@@ -125,11 +125,13 @@ Run Python commands from the repo root and frontend commands from `frontend/`.
 - Check the Redis live state: `uv run --env-file .env iip-live-state` (read-only comparison with
   MongoDB, anomaly counters included; exit 3 means drift; `--rebuild` recomputes it from MongoDB
   and needs the processor and the scorer stopped; see `docs/redis.md`)
-- Run the API: `uv run --env-file .env iip-api` (read-only; serves `/api/health`,
-  `/api/machines/{machine_id}/status` and the `/api/stream` SSE relay on http://127.0.0.1:8100;
+- Run the API: `uv run --env-file .env iip-api` (read-only; serves `/api/health`, `/api/machines`,
+  `/api/machines/{machine_id}` with `/readings` (MongoDB history, paginated) and `/status` (Redis
+  live state), and the `/api/stream` SSE relay on http://127.0.0.1:8100;
   `--port` changes the port; the frontend dev server proxies `/api` to it; see `docs/api.md`)
 - API live tests: `uv run --env-file .env pytest services/api` (Redis database 15, a private
-  pub/sub channel and a MongoDB ping; skipped without `.env`)
+  pub/sub channel, and readings paged from a throwaway `iip_test_*` database; skipped without
+  `.env`)
 - Start the ELT profile: `docker compose --profile pipeline up -d` (MongoDB, Postgres and Airflow
   3.4.1 on http://127.0.0.1:8080, login `admin` with `AIRFLOW_ADMIN_PASSWORD`; no Kafka or Redis,
   so stop them first with `docker compose stop kafka redis`; every compose command needs the

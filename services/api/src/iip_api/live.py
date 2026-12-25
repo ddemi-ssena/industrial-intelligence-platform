@@ -102,6 +102,7 @@ def build_status(
     total: bytes | None,
     last_update: bytes | None,
     latest: Mapping[bytes, bytes],
+    anomalies: bytes | None = None,
 ) -> dict[str, Any]:
     """The status response from the raw Redis values (pure; raises `InvalidLiveStateError`)."""
     last_ms = _count(last_update, "last_update")
@@ -109,6 +110,7 @@ def build_status(
         "machine_id": machine_id,
         "status": "online" if online else "offline",
         "total_events": _count(total, "total_events") or 0,
+        "anomaly_count": _count(anomalies, "anomaly_count") or 0,
         "last_update": None if last_ms is None else _iso_ms(last_ms),
         "latest_reading": _reading(latest) if latest else None,
     }
@@ -124,8 +126,9 @@ def read_status(redis: Redis, machine_id: str) -> dict[str, Any]:
     pipe.get(prefix + "dashboard:total_events")
     pipe.get(prefix + "dashboard:last_update")
     pipe.hgetall(machine + "latest_reading")
-    online, total, last_update, latest = pipe.execute()
-    return build_status(machine_id, bool(online), total, last_update, latest)
+    pipe.get(machine + "anomaly_count")
+    online, total, last_update, latest, anomalies = pipe.execute()
+    return build_status(machine_id, bool(online), total, last_update, latest, anomalies)
 
 
 class Subscription(Protocol):

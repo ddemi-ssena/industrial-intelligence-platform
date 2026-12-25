@@ -51,7 +51,10 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
         log.error("%s", exc)
         return 1
     app = create_app(
-        st.make_redis(settings), st.make_async_redis(settings), st.make_mongo(settings)
+        st.make_redis(settings),
+        st.make_async_redis(settings),
+        st.make_mongo(settings),
+        database=settings.mongo_database,
     )
     uvicorn.run(app, host=HOST, port=args.port, timeout_graceful_shutdown=SHUTDOWN_GRACE_S)
     return 0

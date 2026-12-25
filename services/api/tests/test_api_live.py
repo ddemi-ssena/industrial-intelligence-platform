@@ -1,10 +1,11 @@
-"""Live checks of the API against the real Redis (logical database 15) and MongoDB (a ping only).
+"""Live checks of the API against the real Redis (logical database 15) and MongoDB.
 
 Skipped unless `REDIS_PORT` and the MongoDB credentials are in the environment; run them with
 `uv run --env-file .env pytest services/api` while the core profile is up. The tests refuse to
 start when database 15 holds any key and flush only database 15 afterwards. The stream test
 publishes on a private channel, because pub/sub is not scoped by database: a dashboard on the real
-`live:events` never sees it. Nothing is written to MongoDB or to Redis database 0.
+`live:events` never sees it. The readings test writes only to a throwaway `iip_test_<hex>`
+database, which it drops; nothing is written to the `iip` data or to Redis database 0.
 """
 
 import os
@@ -13,6 +14,7 @@ import threading
 import time
 import uuid
 from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx2
@@ -20,9 +22,11 @@ import pytest
 import uvicorn
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from iip_api import history
 from iip_api import settings as st
 from iip_api.app import create_app
 from iip_core.events import ANALOG_SENSORS, DEFAULT_MACHINE_ID, DIGITAL_SENSORS
+from pymongo import MongoClient
 from redis import Redis
 
 pytestmark = pytest.mark.skipif(
@@ -59,11 +63,17 @@ def redis(settings: st.Settings) -> Iterator[Redis]:
         client.close()
 
 
-def _app(settings: st.Settings, channel: str = "unused", keepalive_s: float = 60.0) -> FastAPI:
+def _app(
+    settings: st.Settings,
+    channel: str = "unused",
+    keepalive_s: float = 60.0,
+    database: str = "iip",
+) -> FastAPI:
     return create_app(
         st.make_redis(settings),
         st.make_async_redis(settings),
         st.make_mongo(settings),
+        database=database,
         channel=channel,
         keepalive_s=keepalive_s,
     )
@@ -141,3 +151,64 @@ def test_the_stream_relays_a_published_message_over_http(
     finally:
         server.should_exit = True
         thread.join(10)
+
+
+@pytest.fixture
+def scratch(settings: st.Settings) -> Iterator[tuple[str, MongoClient[dict[str, Any]]]]:
+    """A throwaway database with a `sensor_readings` time series like `mongo-init` creates."""
+    name = f"iip_test_{uuid.uuid4().hex[:12]}"
+    client = st.make_mongo(settings)
+    db = client[name]
+    db.create_collection(
+        history.READINGS,
+        timeseries={"timeField": "timestamp", "metaField": "meta", "granularity": "seconds"},
+    )
+    db[history.READINGS].create_index(
+        [("meta.machine_id", 1), ("timestamp", -1)], name="machine_time_desc"
+    )
+    try:
+        yield name, client
+    finally:
+        client.drop_database(name)
+        client.close()
+
+
+def _reading(second: int, token: int = 1, tp2: float = 1.5) -> dict[str, Any]:
+    return {
+        "timestamp": datetime(2020, 6, 5, 10, 0, tzinfo=UTC) + timedelta(seconds=second),
+        "meta": {"machine_id": MACHINE, "source": "metropt3"},
+        "event_id": f"mp3-{second:032x}",
+        "token": token,
+        "processing_version": "1",
+        **dict.fromkeys(ANALOG_SENSORS, 1.5),
+        "TP2": tp2,
+        **dict.fromkeys(DIGITAL_SENSORS, 1),
+    }
+
+
+def test_readings_page_through_the_real_time_series(
+    settings: st.Settings, scratch: tuple[str, MongoClient[dict[str, Any]]]
+) -> None:
+    name, client = scratch
+    docs = [_reading(s) for s in range(0, 70, 10)]
+    docs.append(_reading(30, token=2, tp2=9.0))  # a second copy; token 1 is canonical
+    client[name][history.READINGS].insert_many(docs)
+    url = f"/api/machines/{MACHINE}/readings"
+    with TestClient(_app(settings, database=name)) as api:
+        details = api.get(f"/api/machines/{MACHINE}").json()
+        seen: list[dict[str, Any]] = []
+        params: dict[str, Any] = {"limit": 3, "start": "2020-06-05T10:00:10Z"}
+        while True:
+            body = api.get(url, params=params).json()
+            seen += body["items"]
+            if body["next_cursor"] is None:
+                break
+            params["cursor"] = body["next_cursor"]
+        empty = api.get(f"/api/machines/{MACHINE}/readings", params={"end": "2020-06-05T09:00:00Z"})
+    assert (details["first_reading"], details["last_reading"]) == (
+        "2020-06-05T10:00:00Z",
+        "2020-06-05T10:01:00Z",
+    )
+    assert [r["timestamp"][-5:-1] for r in seen] == ["1:00", "0:50", "0:40", "0:30", "0:20", "0:10"]
+    assert [r["sensors"]["TP2"] for r in seen] == [1.5] * 6
+    assert empty.json()["items"] == []

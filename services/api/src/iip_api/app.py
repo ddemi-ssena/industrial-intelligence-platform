@@ -1,14 +1,17 @@
-"""The FastAPI app: `/api/health`, `/api/machines/{machine_id}/status` and the `/api/stream` SSE
-relay (docs/api.md). Clients are injected so tests can pass fakes; the app only reads."""
+"""The FastAPI app: `/api/health`, the machine list, details, stored readings and live status
+under `/api/machines`, and the `/api/stream` SSE relay (docs/api.md). Clients are injected so tests
+can pass fakes; the app only reads."""
 
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from typing import Any, Literal
+from datetime import datetime
+from typing import Annotated, Any, Literal
 
-from fastapi import FastAPI, HTTPException, Response
+from fastapi import FastAPI, HTTPException, Query, Response
 from fastapi.responses import StreamingResponse
-from iip_core.events import DEFAULT_MACHINE_ID
+from iip_core import machines
+from iip_core.events import ANALOG_SENSORS, DIGITAL_SENSORS, parse_wire_timestamp
 from pydantic import BaseModel
 from pymongo import MongoClient
 from pymongo.errors import PyMongoError
@@ -16,11 +19,15 @@ from redis import Redis
 from redis.asyncio import Redis as AsyncRedis
 from redis.exceptions import RedisError
 
-from iip_api import __version__, live
+from iip_api import __version__, history, live
+from iip_api.settings import DEFAULT_DATABASE
 
-KNOWN_MACHINES = frozenset({DEFAULT_MACHINE_ID})  # one compressor; the machine list is feature 20
 UNAVAILABLE = "live state unavailable"
 INVALID = "live state is invalid; run iip-live-state"
+HISTORY_UNAVAILABLE = "history unavailable"
+HISTORY_INVALID = "stored readings are invalid; run iip-reconcile"
+WIRE_PATTERN = r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$"
+MAX_LIMIT = 1000
 
 log = logging.getLogger("iip_api")
 
@@ -39,10 +46,41 @@ class LatestReading(BaseModel):
     sensors: dict[str, float | int]
 
 
+class Machine(BaseModel):
+    machine_id: str
+    name: str
+    source: str
+    simulated: bool
+
+
+class MachineList(BaseModel):
+    items: list[Machine]
+
+
+class Sensors(BaseModel):
+    analog: list[str]
+    digital: list[str]
+
+
+class MachineDetails(Machine):
+    sensors: Sensors
+    first_reading: str | None
+    last_reading: str | None
+
+
+class ReadingPage(BaseModel):
+    machine_id: str
+    order: Literal["asc", "desc"]
+    limit: int
+    items: list[LatestReading]
+    next_cursor: str | None
+
+
 class MachineStatus(BaseModel):
     machine_id: str
     status: Literal["online", "offline"]
     total_events: int
+    anomaly_count: int
     last_update: str | None
     latest_reading: LatestReading | None
 
@@ -51,6 +89,7 @@ def create_app(
     redis: Redis,
     async_redis: AsyncRedis,
     mongo: MongoClient[dict[str, Any]],
+    database: str = DEFAULT_DATABASE,
     channel: str = live.CHANNEL,
     keepalive_s: float = live.KEEPALIVE_S,
 ) -> FastAPI:
@@ -66,6 +105,32 @@ def create_app(
     app = FastAPI(
         title="Industrial Intelligence Platform API", version=__version__, lifespan=lifespan
     )
+
+    readings = mongo[database][history.READINGS]
+
+    def registered(machine_id: str) -> machines.Machine:
+        found = machines.machine(machine_id)
+        if found is None:
+            raise HTTPException(404, f"unknown machine: {machine_id}")
+        return found
+
+    def timestamp(name: str, text: str | None) -> datetime | None:
+        if text is None:
+            return None
+        parsed = parse_wire_timestamp(text)
+        if parsed is None:
+            raise HTTPException(422, f"{name} is not a valid timestamp: {text}")
+        return parsed
+
+    def from_mongo(what: str, read: Any) -> Any:
+        try:
+            return read()
+        except PyMongoError as exc:
+            log.warning("%s: MongoDB %s", what, type(exc).__name__)
+            raise HTTPException(503, HISTORY_UNAVAILABLE) from exc
+        except history.InvalidReadingError as exc:
+            log.warning("%s: %s", what, exc)
+            raise HTTPException(503, HISTORY_INVALID) from exc
 
     def check(name: str, ping: Any) -> Check:
         try:
@@ -86,14 +151,77 @@ def create_app(
             response.status_code = 503
         return Health(status="ok" if ok else "degraded", checks=checks)
 
+    @app.get("/api/machines", response_model=MachineList)
+    def machine_list() -> dict[str, Any]:
+        return {"items": [vars(m) for m in machines.MACHINES]}
+
+    @app.get(
+        "/api/machines/{machine_id}",
+        response_model=MachineDetails,
+        responses={
+            404: {"description": "Unknown machine"},
+            503: {"description": HISTORY_UNAVAILABLE},
+        },
+    )
+    def machine_details(machine_id: str) -> dict[str, Any]:
+        found = registered(machine_id)
+        first, last = from_mongo("details", lambda: history.bounds(readings, machine_id))
+        return {
+            **vars(found),
+            "sensors": {"analog": list(ANALOG_SENSORS), "digital": list(DIGITAL_SENSORS)},
+            "first_reading": first,
+            "last_reading": last,
+        }
+
+    @app.get(
+        "/api/machines/{machine_id}/readings",
+        response_model=ReadingPage,
+        responses={
+            404: {"description": "Unknown machine"},
+            422: {"description": "Invalid query parameters"},
+            503: {"description": HISTORY_UNAVAILABLE},
+        },
+    )
+    def machine_readings(
+        machine_id: str,
+        start: Annotated[str | None, Query(pattern=WIRE_PATTERN)] = None,
+        end: Annotated[str | None, Query(pattern=WIRE_PATTERN)] = None,
+        order: history.Order = "desc",
+        limit: Annotated[int, Query(ge=1, le=MAX_LIMIT)] = 100,
+        cursor: Annotated[str | None, Query(pattern=WIRE_PATTERN)] = None,
+    ) -> dict[str, Any]:
+        registered(machine_id)
+        lower, upper = timestamp("start", start), timestamp("end", end)
+        after = timestamp("cursor", cursor)
+        if lower is not None and upper is not None and lower > upper:
+            raise HTTPException(422, "start must not be after end")
+        page = from_mongo(
+            "readings",
+            lambda: history.read_page(
+                readings,
+                machine_id,
+                order=order,
+                limit=limit,
+                start=lower,
+                end=upper,
+                cursor=after,
+            ),
+        )
+        return {
+            "machine_id": machine_id,
+            "order": order,
+            "limit": limit,
+            "items": page.items,
+            "next_cursor": page.next_cursor,
+        }
+
     @app.get(
         "/api/machines/{machine_id}/status",
         response_model=MachineStatus,
         responses={404: {"description": "Unknown machine"}, 503: {"description": UNAVAILABLE}},
     )
     def machine_status(machine_id: str) -> dict[str, Any]:
-        if machine_id not in KNOWN_MACHINES:
-            raise HTTPException(404, f"unknown machine: {machine_id}")
+        registered(machine_id)
         try:
             return live.read_status(redis, machine_id)
         except RedisError as exc:

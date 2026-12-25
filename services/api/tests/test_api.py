@@ -71,6 +71,9 @@ class _Mongo:
     def __init__(self, error: Exception | None = None) -> None:
         self.admin = _Admin(error)
 
+    def __getitem__(self, name: str) -> dict[str, None]:
+        return {"sensor_readings": None}  # the history endpoints are tested in test_history.py
+
     def close(self) -> None: ...
 
 
@@ -184,6 +187,14 @@ def test_status_online_with_a_reading() -> None:
     assert "ts_ms" not in reading
 
 
+def test_status_reports_the_machine_anomaly_count() -> None:
+    data = _state()
+    data[f"v1:machine:{MACHINE}:anomaly_count"] = b"1298"
+    data["v1:dashboard:anomaly_count"] = b"7"  # the dashboard total is not the machine count
+    assert _client(_Redis(data)).get(URL).json()["anomaly_count"] == 1298
+    assert _client(_Redis(_state())).get(URL).json()["anomaly_count"] == 0
+
+
 def test_status_offline_when_the_heartbeat_expired() -> None:
     data = _state()
     del data[f"v1:machine:{MACHINE}:status"]
@@ -195,6 +206,7 @@ def test_status_of_an_empty_live_state() -> None:
         "machine_id": MACHINE,
         "status": "offline",
         "total_events": 0,
+        "anomaly_count": 0,
         "last_update": None,
         "latest_reading": None,
     }
@@ -214,6 +226,8 @@ def test_status_reads_the_current_state_version() -> None:
         {"v1:dashboard:total_events": b"012"},
         {"v1:dashboard:total_events": b"-1"},
         {"v1:dashboard:last_update": b"\xff"},
+        {f"v1:machine:{MACHINE}:anomaly_count": b"x"},
+        {f"v1:machine:{MACHINE}:anomaly_count": b"-3"},
         {"v1:dashboard:last_update": b"9" * 19},
         {f"v1:machine:{MACHINE}:latest_reading": _hash(COMP="2")},
         {f"v1:machine:{MACHINE}:latest_reading": _hash(TP2="nan")},
