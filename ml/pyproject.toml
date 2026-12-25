@@ -6,8 +6,10 @@ requires-python = ">=3.12,<3.13"
 dependencies = [
     "iip-core",
     "iip-dataset",
+    "cloudpickle>=3.1",
     "matplotlib>=3.9",
     "mlflow-skinny==3.19.0",
+    "scikit-learn==1.10.0",
     "numpy>=2",
 ]
 

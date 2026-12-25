@@ -76,6 +76,7 @@ uv run poe dbt-build                           # dbt + quality tests: raw -> iip
 # MLflow (docs/mlflow.md): tracking server and model registry on http://127.0.0.1:5000
 docker compose --profile ml up -d              # MLflow + its own Postgres; stop Kafka/Redis/Airflow first
 uv run --env-file .env pytest ml/tests/test_mlflow_live.py   # live round trip (throwaway iip_test_*)
+uv run --env-file .env python scripts/train_anomaly_models.py  # IF + LOF, sets @champion (about 11 min)
 docker compose --profile ml down
 ```
 

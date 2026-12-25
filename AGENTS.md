@@ -145,9 +145,15 @@ Run Python commands from the repo root and frontend commands from `frontend/`.
   and served artifacts; stop Kafka, Redis and Airflow first; every compose command needs
   `MLFLOW_DB_PASSWORD` in `.env`; host tools reach it through `MLFLOW_TRACKING_URI`; see
   `docs/mlflow.md`)
-- MLflow live test: `uv run --env-file .env pytest ml/tests/test_mlflow_live.py` (logs a run,
-  registers a throwaway `iip_test_*` model, loads it by alias, then deletes both; skipped without
-  `MLFLOW_TRACKING_URI`)
+- Train the anomaly models: `uv run --env-file .env python scripts/train_anomaly_models.py`
+  (Isolation Forest and LOF on steady readings, both registered in `iip_anomaly_detector`,
+  `@champion` moved to the selected one; regenerates `docs/reports/anomaly-models.md` and
+  writes `data/processed/anomaly_scores.parquet`; needs the Parquet and the `ml` profile; about
+  11 minutes and 2.7 GB of memory on the host; not alongside dbt or Airflow; see
+  `docs/mlflow.md`)
+- MLflow live tests: `uv run --env-file .env pytest ml/tests/test_mlflow_live.py` (a smoke run
+  and a tiny anomaly-model training under throwaway `iip_test_*` names, each loaded back by alias,
+  then deleted; skipped without `MLFLOW_TRACKING_URI`)
 - Stop: `docker compose --profile core down` (and `docker compose --profile pipeline down`,
   `docker compose --profile ml down`)
 - Validate compose file: `docker compose config -q`

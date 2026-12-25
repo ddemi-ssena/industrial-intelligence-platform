@@ -11,6 +11,7 @@ import pytest
 from iip_core import events as ev
 from iip_core.features import (
     ANALOG_FEATURES,
+    COMP_AGE,
     FEATURE_NAMES,
     GAP_RESET_SECONDS,
     WINDOWS_SECONDS,
@@ -52,13 +53,14 @@ def _run(*events: ev.SensorEvent) -> list[Features]:
 
 
 def test_feature_names_are_fixed_and_ordered() -> None:
-    assert len(FEATURE_NAMES) == 57 and len(set(FEATURE_NAMES)) == 57
+    assert len(FEATURE_NAMES) == 58 and len(set(FEATURE_NAMES)) == 58
     assert FEATURE_NAMES[:7] == (
         "tp2_lag_1", "tp2_diff_1", "tp2_rate_1",
         "tp2_mean_60s", "tp2_std_60s", "tp2_mean_300s", "tp2_std_300s",
     )  # fmt: skip
     assert len(ANALOG_FEATURES) == 49
-    assert FEATURE_NAMES[49:] == tuple(s.lower() for s in ev.DIGITAL_SENSORS)
+    assert FEATURE_NAMES[49:57] == tuple(s.lower() for s in ev.DIGITAL_SENSORS)
+    assert FEATURE_NAMES[57] == COMP_AGE == "comp_age_s"
 
 
 def test_every_output_has_exactly_the_names_in_order() -> None:
@@ -71,6 +73,36 @@ def test_the_first_reading_has_no_lag_diff_or_rate() -> None:
     assert first["tp2_lag_1"] is first["tp2_diff_1"] is first["tp2_rate_1"] is None
     assert first["tp2_mean_60s"] == 3.0 and first["tp2_std_60s"] is None
     assert first["comp"] == 1.0 and first["towers"] == 0.0
+
+
+def test_comp_age_grows_while_comp_holds_and_resets_on_a_change() -> None:
+    ages = [
+        f[COMP_AGE]
+        for f in _run(
+            _event(0, comp=1.0),
+            _event(10, comp=1.0),
+            _event(25, comp=1.0),
+            _event(35, comp=0.0),
+            _event(45, comp=0.0),
+            _event(55, comp=1.0),
+        )
+    ]
+    assert ages == [0.0, 10.0, 25.0, 0.0, 10.0, 0.0]
+
+
+def test_comp_age_restarts_after_a_gap_reset() -> None:
+    gap = GAP_RESET_SECONDS + 10
+    ages = [f[COMP_AGE] for f in _run(_event(0), _event(10), _event(10 + gap), _event(20 + gap))]
+    assert ages == [0.0, 10.0, 0.0, 10.0]
+
+
+def test_a_rejected_reading_leaves_comp_age_unchanged() -> None:
+    state = FeatureState(MACHINE)
+    state.update(_event(0))
+    state.update(_event(10))
+    with pytest.raises(ChronologyError):
+        state.update(_event(10, comp=0.0))
+    assert state.update(_event(20))[COMP_AGE] == 20.0
 
 
 def test_lag_diff_and_rate_on_a_hand_made_sequence() -> None:
@@ -176,6 +208,10 @@ def _reference(events: Sequence[ev.SensorEvent]) -> list[Features]:
                 out[f"{name}_std_{w}s"] = statistics.stdev(inside) if len(inside) > 1 else None
         for sensor in ev.DIGITAL_SENSORS:
             out[sensor.lower()] = float(event.sensor_data[sensor])
+        since = len(history) - 1  # walk back over the kept history while COMP is unchanged
+        while since > 0 and history[since - 1].sensor_data["COMP"] == event.sensor_data["COMP"]:
+            since -= 1
+        out[COMP_AGE] = (event.timestamp - history[since].timestamp).total_seconds()
         results.append(out)
     return results
 

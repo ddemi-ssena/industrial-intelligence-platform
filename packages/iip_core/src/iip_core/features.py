@@ -7,8 +7,10 @@ both see identical features (ADR-0001: the scorer shares feature code with train
 
 Per analog sensor: the previous value (`lag_1`), the change from it (`diff_1`), the change per
 second (`rate_1`) and the mean and sample standard deviation over the last 60 s and 300 s,
-current reading included. The digital sensors pass through as floats. A gap above 60 s clears a
-machine's history; a reading not later than the previous one raises `ChronologyError`.
+current reading included. The digital sensors pass through as floats. `comp_age_s` is the
+seconds since `COMP` last changed within the current history; the reading that starts a history
+counts as a change (age 0). A gap above 60 s clears a machine's history; a reading not later
+than the previous one raises `ChronologyError`.
 
 Pure Python, no I/O: windows keep running sums of deviations from an anchor value, re-anchored
 (and recomputed from the window) whenever the anchoring reading leaves it, so float error cannot
@@ -29,7 +31,8 @@ _WINDOW_SUFFIXES: Final = tuple(f"{st}_{w}s" for w in WINDOWS_SECONDS for st in 
 _SUFFIXES: Final = ("lag_1", "diff_1", "rate_1", *_WINDOW_SUFFIXES)
 ANALOG_FEATURES: Final = tuple(f"{s.lower()}_{x}" for s in ANALOG_SENSORS for x in _SUFFIXES)
 DIGITAL_FEATURES: Final = tuple(s.lower() for s in DIGITAL_SENSORS)
-FEATURE_NAMES: Final = ANALOG_FEATURES + DIGITAL_FEATURES
+COMP_AGE: Final = "comp_age_s"
+FEATURE_NAMES: Final = (*ANALOG_FEATURES, *DIGITAL_FEATURES, COMP_AGE)
 
 Features = dict[str, float | None]
 _N: Final = len(ANALOG_SENSORS)
@@ -99,6 +102,7 @@ class FeatureState:
         self.machine_id = machine_id
         self._last: tuple[datetime, float, tuple[float, ...]] | None = None
         self._windows = [_Window(float(w)) for w in WINDOWS_SECONDS]
+        self._comp: tuple[float, float] = (0.0, 0.0)  # (COMP value, ts it took that value)
 
     def update(self, event: SensorEvent) -> Features:
         """The features of `event`; raises `ChronologyError` (state unchanged) if it is not
@@ -121,6 +125,9 @@ class FeatureState:
         for window in self._windows:
             window.add(ts, values)
         self._last = (when, ts, values)
+        comp = float(event.sensor_data["COMP"])
+        if previous is None or comp != self._comp[0]:
+            self._comp = (comp, ts)
 
         out: Features = {}
         for i, sensor in enumerate(ANALOG_SENSORS):
@@ -138,6 +145,7 @@ class FeatureState:
                 out[f"{name}_std_{seconds}s"] = std
         for sensor in DIGITAL_SENSORS:
             out[sensor.lower()] = float(event.sensor_data[sensor])
+        out[COMP_AGE] = ts - self._comp[1]
         return out
 
 

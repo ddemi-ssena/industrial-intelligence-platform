@@ -14,8 +14,12 @@ from pathlib import Path
 from typing import Any
 
 import mlflow
+import numpy as np
 import pandas as pd
 import pytest
+from iip_ml import anomaly as an
+from iip_ml import anomaly_tracking as tracking
+from iip_ml.anomaly_model import COMP_AGE, SCORED, TRANSITION
 from mlflow.pyfunc.model import PythonModel
 from mlflow.tracking import MlflowClient
 
@@ -82,3 +86,39 @@ def test_a_run_and_a_registered_model_round_trip(name: str, tmp_path: Path) -> N
         run_id=run.info.run_id, artifact_path="note.txt", dst_path=str(tmp_path / "download")
     )
     assert Path(local).read_text(encoding="utf-8") == ARTIFACT_TEXT
+
+
+def test_anomaly_runs_register_versions_and_the_champion_loads(name: str) -> None:
+    rng = np.random.default_rng(0)
+    x = rng.normal(size=(400, len(an.MODEL_INPUTS)))
+    age, training = np.full(400, 1000.0), np.ones(400, bool)
+    runs = []
+    for family in an.FAMILIES:
+        model, rows = an.fit_model(family, x, age, training)
+        runs.append(
+            tracking.log_model_run(
+                model,
+                experiment=name,
+                model_name=name,
+                params={"family": family, **an.hyperparameters(family)},
+                metrics={"threshold": model.threshold, "training_rows": rows},
+                tags={"iip.feature": "17b"},
+            )
+        )
+    selected = an.select_champion(
+        [an.Selection(an.ISOLATION_FOREST, (), 0.5, 100, 3), an.Selection(an.LOF, (), 1.0, 100, 9)]
+    )
+    champion = next(r for r in runs if r.family == selected.family)
+    tracking.set_champion(name, champion.version)
+
+    client = MlflowClient()
+    assert sorted(v.version for v in client.search_model_versions(f"name = '{name}'")) == ["1", "2"]
+    assert client.get_model_version_by_alias(name, tracking.ALIAS).version == champion.version
+    assert client.get_run(champion.run_id).data.params["family"] == an.LOF
+
+    frame = pd.DataFrame(x[:5], columns=list(an.MODEL_INPUTS))
+    frame[COMP_AGE] = [10.0, 1000.0, 1000.0, 1000.0, 1000.0]
+    out = mlflow.pyfunc.load_model(f"models:/{name}@{tracking.ALIAS}").predict(frame)
+    assert list(out.columns) == ["score", "is_anomaly", "status"]
+    assert out["status"].tolist() == [TRANSITION, *[SCORED] * 4]
+    assert np.isnan(out["score"].iloc[0]) and not out["score"].iloc[1:].isna().any()

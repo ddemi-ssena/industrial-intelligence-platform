@@ -50,20 +50,72 @@ Host tools find the server through `MLFLOW_TRACKING_URI`, so run them with the e
 uv run --env-file .env python <training script>
 ```
 
+## Anomaly models and the champion
+
+Feature 17b trains two unsupervised detectors and keeps them here:
+
+| What | Value |
+|---|---|
+| Experiment | `iip_anomaly`: one run per model family per training invocation (`run_name` = family) |
+| Registered model | `iip_anomaly_detector`: each run registers a new version |
+| Alias | `champion`, moved by every training run to the selected version; older versions stay |
+| Run params | family, its settings, `steady_seconds`, `quantile`, `split_boundary`, `model_inputs`, `dropped_sensor` |
+| Run metrics | `training_rows`, `threshold`, `event_recall`, `windows_detected`, `false_positive_rate`, `clean_scored`, `clean_flagged`, `train_flag_rate`, `holdout_flag_rate`, `fit_seconds`, `score_seconds` |
+| Run tags | `iip.feature=17b`, `git_commit` |
+
+Train, register and set the champion (needs the Parquet and this profile; see the AGENTS.md
+command for time and memory):
+
+```bash
+uv run --env-file .env python scripts/train_anomaly_models.py
+```
+
+It writes `docs/reports/anomaly-models.md` (the split, inputs, selection metrics and champion)
+and `data/processed/anomaly_scores.parquet` (both models' scores for every reading, for feature
+18).
+
+**The champion is chosen on the holdout's failure windows** (the user's decision): higher event
+recall wins, then the lower false-positive rate outside the windows and their 7-day run-ups, then
+Isolation Forest. The holdout is therefore not untouched evaluation data, and feature 18 says so.
+
+### Model contract (feature 19 depends on it)
+
+Load it with `mlflow.pyfunc.load_model("models:/iip_anomaly_detector@champion")`. The loaded
+model needs mlflow, scikit-learn, pandas and numpy only: its class is pickled by value, so no
+project package has to be installed. Install scikit-learn at the exact version in the model's
+`requirements.txt` (`ml/pyproject.toml` pins it).
+
+- **Input:** a pandas DataFrame with the 50 `iip_ml.anomaly.MODEL_INPUTS` columns, the
+  `iip_core.features` names except `reservoirs_*` and `comp_age_s`, plus `comp_age_s`. Missing
+  values are NaN or `None`. Extra columns are ignored. A missing column raises `ValueError`
+  naming it.
+- **Output:** a DataFrame with the same index and row order, with these columns:
+  - `score` (float64, higher is more anomalous, NaN unless scored);
+  - `is_anomaly` (bool);
+  - `status`: `scored`, `transition` (the compressor state has held for less than 300 s, so
+    the reading is never scored or flagged) or `missing` (steady but an input is missing).
+
+Changing `MODEL_INPUTS`, `comp_age_s` or the output columns breaks the scorer. Do it only in
+the same change as the scorer.
+
 ## Live test
 
 ```bash
 uv run --env-file .env pytest ml/tests/test_mlflow_live.py
 ```
 
-It needs the profile up. It creates an experiment and a registered model, both named
-`iip_test_<16 hex>`, and in them:
+It needs the profile up. Each test creates an experiment and a registered model, both named
+`iip_test_<16 hex>`. The smoke test, in them:
 
 1. logs a run with a param, a metric and a text artifact;
 2. logs a throwaway pyfunc model and registers it;
 3. sets the alias `smoke` on version 1;
 4. loads `models:/iip_test_<hex>@smoke` and checks its prediction;
 5. downloads the text artifact and checks its content.
+
+The anomaly test fits both model families on a tiny synthetic matrix, logs and registers them
+through `iip_ml.anomaly_tracking`, sets `champion`, and checks the loaded model's output
+contract.
 
 Afterwards it deletes the registered model and the experiment, also when an assertion fails.
 MLflow only soft-deletes experiments, so deleted `iip_test_*` experiments stay in the backend

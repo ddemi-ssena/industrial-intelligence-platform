@@ -26,7 +26,7 @@ for event_id, features in compute_features(events):
 - Each output has exactly the keys in `FEATURE_NAMES`, in that order. Use that tuple as the
   model's column order.
 
-## The 57 features
+## The 58 features
 
 For each analog sensor (`tp2`, `tp3`, `h1`, `dv_pressure`, `reservoirs`, `oil_temperature`,
 `motor_current`), in this order:
@@ -45,6 +45,13 @@ The standard deviation matches dbt's `stddev_samp`.
 
 The digital sensors (`comp`, `dv_eletric`, `towers`, `mpg`, `lps`, `pressure_switch`,
 `oil_level`, `caudal_impulses`) pass through unchanged as floats, 0.0 or 1.0.
+
+The last feature, `comp_age_s` (`COMP_AGE`), is the seconds since `COMP` last changed within the
+machine's current history, never `None`. The reading that starts a history (the first one, or
+the first after a gap reset) counts as a change, so its age is 0. The ML models (feature 17b)
+use it only to tell steady readings from compressor transitions, not as a model input. It
+differs from `iip_ml.baseline_report.seconds_since_switch`, which ignores gaps, only after a
+reset.
 
 Nulls are left as `None`. Filling them (imputation) is the models' choice (features 16-17).
 
