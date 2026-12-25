@@ -6,7 +6,8 @@
 #             (M0; app services join in M2/M5)
 #   pipeline  MongoDB (+ mongo-init) + Postgres + Airflow (M3; docs/pipeline.md). No Kafka or
 #             Redis: run `docker compose --profile pipeline up -d` on its own
-#   ml        MLflow                           (added in M4)
+#   ml        MLflow tracking server + model registry, with its own Postgres (M4;
+#             docs/mlflow.md): `docker compose --profile ml up -d`
 #
 #   cp .env.example .env
 #   docker compose --profile core up -d
@@ -276,7 +277,65 @@ services:
     restart: unless-stopped
 
   # ------------------------------------------------------------- ml profile
-  # (M4) mlflow
+  # MLflow's own Postgres: runs and the model registry. A separate instance from Airflow's, so the
+  # ml profile never touches the pipeline metadata (docs/mlflow.md).
+  mlflow-postgres:
+    image: postgres:18.7-alpine
+    profiles: ["ml"]
+    environment:
+      POSTGRES_USER: mlflow
+      POSTGRES_DB: mlflow
+      POSTGRES_PASSWORD: ${MLFLOW_DB_PASSWORD:?set MLFLOW_DB_PASSWORD in .env}
+    volumes:
+      - mlflow-postgres-data:/var/lib/postgresql  # Postgres 18+ keeps PGDATA below this
+    mem_limit: 256m
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "mlflow", "-d", "mlflow"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  # Tracking server and model registry on http://127.0.0.1:${MLFLOW_PORT:-5000}; containers use
+  # http://mlflow:5000. It serves the model files itself (mlflow-artifacts:/ URIs), so host
+  # training and containers read them the same way. The store URI holds the password, so it is
+  # passed in the environment, not on the command line. `+psycopg2` names the driver: SQLAlchemy
+  # 2.1 in the image defaults `postgresql://` to psycopg 3, which the image does not have.
+  mlflow:
+    build: ./infra/compose/mlflow
+    image: iip-mlflow:3.19.0
+    profiles: ["ml"]
+    command:
+      - mlflow
+      - server
+      - --host=0.0.0.0
+      - --port=5000
+      - --workers=2  # the default 4 does not fit the memory limit; one local user needs 2
+      - --serve-artifacts
+    environment:
+      MLFLOW_BACKEND_STORE_URI: postgresql+psycopg2://mlflow:${MLFLOW_DB_PASSWORD:?set MLFLOW_DB_PASSWORD in .env}@mlflow-postgres:5432/mlflow
+      MLFLOW_ARTIFACTS_DESTINATION: /mlartifacts
+      # Off: the job runner (GenAI evaluation, prompt optimisation) starts four ~220 MB processes
+      # that tracking and the registry do not use.
+      MLFLOW_SERVER_ENABLE_JOB_EXECUTION: "false"
+      # Host header check (DNS rebinding): the defaults reject the compose name `mlflow:5000`.
+      # Exactly the two documented addresses, no wildcard; `localhost:<port>` is refused.
+      MLFLOW_SERVER_ALLOWED_HOSTS: 127.0.0.1:${MLFLOW_PORT:-5000},mlflow:5000
+    volumes:
+      - mlflow-artifacts:/mlartifacts
+    ports:
+      - "127.0.0.1:${MLFLOW_PORT:-5000}:5000"
+    depends_on:
+      mlflow-postgres:
+        condition: service_healthy
+    mem_limit: 1g  # measured peak ~651 MiB with 2 workers (docs/reports/resources.md)
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5000/health', timeout=4)"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    restart: unless-stopped
 
 volumes:
   kafka-data:
@@ -284,3 +343,5 @@ volumes:
   redis-data:
   airflow-postgres-data:
   airflow-logs:
+  mlflow-postgres-data:
+  mlflow-artifacts:

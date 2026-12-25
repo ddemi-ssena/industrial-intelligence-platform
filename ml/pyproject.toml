@@ -7,6 +7,7 @@ dependencies = [
     "iip-core",
     "iip-dataset",
     "matplotlib>=3.9",
+    "mlflow-skinny==3.19.0",
     "numpy>=2",
 ]
 

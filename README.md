@@ -72,6 +72,11 @@ docker compose exec airflow-scheduler airflow dags trigger iip_elt   # extract +
 uv run --env-file .env pytest services/pipeline  # extract live tests (throwaway iip_test_* db)
 docker compose --profile pipeline down
 uv run poe dbt-build                           # dbt + quality tests: raw -> iip.duckdb, marts/*.parquet
+
+# MLflow (docs/mlflow.md): tracking server and model registry on http://127.0.0.1:5000
+docker compose --profile ml up -d              # MLflow + its own Postgres; stop Kafka/Redis/Airflow first
+uv run --env-file .env pytest ml/tests/test_mlflow_live.py   # live round trip (throwaway iip_test_*)
+docker compose --profile ml down
 ```
 
 ## Python tasks
@@ -99,7 +104,7 @@ uv run poe dbt-build                           # dbt + quality tests: raw -> iip
 | `dbt/` | dbt-duckdb models: staging and intermediate (docs/pipeline.md) |
 | `airflow/` | Airflow DAGs (M3) |
 | `frontend/` | React + TypeScript dashboard |
-| `infra/compose/` | Container init scripts (topics, collections, indexes) and the Airflow image |
+| `infra/compose/` | Container init scripts (topics, collections, indexes) and the Airflow and MLflow images |
 | `scripts/` | One-off CLIs, e.g. `download_dataset.py` |
 | `data/`, `warehouse/` | Local data, not committed. Only `data/reference/` is versioned. |
 | `docs/` | ADRs, concept guides, [event schema](docs/event-schema.md), [MongoDB collections](docs/mongodb.md), [reports](docs/reports/README.md) |

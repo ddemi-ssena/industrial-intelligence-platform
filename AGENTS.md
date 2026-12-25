@@ -140,7 +140,16 @@ Run Python commands from the repo root and frontend commands from `frontend/`.
   mart exports `warehouse/marts/*.parquet`, and runs the data quality tests (non-zero exit on a
   failure); override with `IIP_RAW_DIR` / `IIP_DUCKDB_PATH` / `IIP_MARTS_DIR`; models in
   `dbt/models/`; see `docs/pipeline.md`)
-- Stop: `docker compose --profile core down` (and `docker compose --profile pipeline down`)
+- Start the ML profile: `docker compose --profile ml up -d` (MLflow 3.19.0 tracking server and
+  model registry on http://127.0.0.1:5000 (use `127.0.0.1`, not `localhost`), with its own Postgres
+  and served artifacts; stop Kafka, Redis and Airflow first; every compose command needs
+  `MLFLOW_DB_PASSWORD` in `.env`; host tools reach it through `MLFLOW_TRACKING_URI`; see
+  `docs/mlflow.md`)
+- MLflow live test: `uv run --env-file .env pytest ml/tests/test_mlflow_live.py` (logs a run,
+  registers a throwaway `iip_test_*` model, loads it by alias, then deletes both; skipped without
+  `MLFLOW_TRACKING_URI`)
+- Stop: `docker compose --profile core down` (and `docker compose --profile pipeline down`,
+  `docker compose --profile ml down`)
 - Validate compose file: `docker compose config -q`
 
 There is no single combined Verify command yet; run `uv run poe check` and the
