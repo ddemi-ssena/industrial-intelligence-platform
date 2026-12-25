@@ -9,6 +9,7 @@ can repeat any of them harmlessly.
 """
 
 import logging
+import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Final, Protocol
@@ -193,6 +194,11 @@ class Scorer:
             if verdict.status == SCORED:
                 self.stats.scored += 1
                 if verdict.is_anomaly:
+                    if not math.isfinite(verdict.score):
+                        raise FatalError(
+                            f"the model flagged {event.event_id} with a non-finite score "
+                            f"{verdict.score!r}"
+                        )
                     anomalies.append(Anomaly(event, verdict.score))
             elif verdict.status == TRANSITION:
                 self.stats.transition += 1

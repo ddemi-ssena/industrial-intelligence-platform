@@ -230,7 +230,10 @@ compact UTF-8 JSON, the same bytes for the same anomaly:
 | `model_name`, `model_version` | the registered model and the version that flagged it (strings) |
 | `sensor_data` | the reading's 15 sensors: analogs as floats, digitals as `0`/`1` |
 
-Delivery is at least once: a retried or rescored batch publishes the same `anomaly_id` again.
+A retried or rescored batch can publish the same `anomaly_id` again, so consumers deduplicate on
+it. Delivery is not guaranteed: an anomaly stored just before the scorer stopped is published again
+only if the restarted scorer flags it again, which a reading in its 300 s warm-up never is
+([scorer.md](scorer.md#writes-and-idempotency)).
 MongoDB `machine_events` holds exactly one record per anomaly and is the source of truth.
 
 ## Processor delivery guarantee

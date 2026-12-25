@@ -53,7 +53,7 @@ class ChampionModel:
             scores = out["score"].to_numpy(dtype=np.float64)
             flags = out["is_anomaly"].to_numpy(dtype=bool)
             status = [str(s) for s in out["status"]]
-        except (KeyError, TypeError, ValueError) as exc:
+        except (KeyError, TypeError, ValueError, MlflowException) as exc:
             raise FatalError(f"model {self.name} v{self.version} failed: {exc}") from exc
         return [
             Verdict(s, float(v), bool(f)) for s, v, f in zip(status, scores, flags, strict=True)

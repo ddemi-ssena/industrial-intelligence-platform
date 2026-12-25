@@ -62,6 +62,15 @@ def test_a_model_output_without_its_columns_is_fatal() -> None:
         model.score([_row(400.0)])
 
 
+def test_an_mlflow_error_from_predict_is_fatal() -> None:
+    class Failing:
+        def predict(self, data: pd.DataFrame) -> Any:
+            raise MlflowException("schema enforcement failed", error_code=INTERNAL_ERROR)
+
+    with pytest.raises(FatalError, match="model m v2 failed: schema enforcement failed"):
+        md.ChampionModel(Failing(), "m", "2").score([_row(400.0)])
+
+
 class Registry:
     def __init__(self, result: object) -> None:
         self.result = result
@@ -178,5 +187,6 @@ def test_cli_help_documents_settings_and_exit_codes(capsys: pytest.CaptureFixtur
         "MONGO_ROOT_USERNAME",
         "Exit 0",
         "2: stopped",
+        "may stay unpublished",
     ):
         assert word in text

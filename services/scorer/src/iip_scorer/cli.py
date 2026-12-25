@@ -48,7 +48,8 @@ def parse_args(
             "MLFLOW_TRACKING_URI, MONGO_ROOT_USERNAME / MONGO_ROOT_PASSWORD (MONGO_PORT, "
             "MONGO_DATABASE optional), REDIS_PORT, KAFKA_BOOTSTRAP_SERVERS; run with "
             "`uv run --env-file .env`. Exit 0: stopped cleanly, 1: startup or fatal error, "
-            "2: stopped before the last batch was confirmed (it is scored again on the next run)."
+            "2: stopped before the last batch was confirmed (the next run scores it again; an "
+            "anomaly already stored may stay unpublished, see docs/scorer.md)."
         ),
     )
     parser.add_argument(
@@ -148,6 +149,7 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
     if result.exit_code:
         log.error(
             "stopped before the last batch was confirmed; its offsets were not committed, so the "
-            "next run scores it again"
+            "next run scores it again; an anomaly already stored in MongoDB is published again "
+            "only if it is flagged again (see docs/scorer.md)"
         )
     return result.exit_code

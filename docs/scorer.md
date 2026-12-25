@@ -30,7 +30,7 @@ core and `ml` profiles together is the streaming scenario plus MLflow; its memor
 |---|---|
 | 0 | Stopped cleanly |
 | 1 | Startup error (a topic, MongoDB, Redis, MLflow or the champion is missing) or a fatal error |
-| 2 | Stopped before the last batch was confirmed; its offsets were not committed, so it is scored again |
+| 2 | Stopped before the last batch was confirmed; its offsets were not committed, so it is scored again. An anomaly already stored in MongoDB may stay unpublished on `sensor.anomalies` (see below) |
 
 A stats line every 10 s counts `consumed`, `scored`, `transition`, `missing`, `invalid`, `stale`,
 `anomalies`, `stored` (new MongoDB records), `counted` (new Redis counts) and `retries`.
@@ -74,8 +74,9 @@ after a transient failure. A fatal failure stops the scorer without committing.
    keep the `model_version` that first flagged them. Record shape:
    [mongodb.md](mongodb.md#machine_events-regular-collection).
 2. **Kafka:** one `sensor.anomalies` message per anomaly, keyed by `machine_id`, and the scorer
-   waits for every delivery report. Delivery is at least once: a retry or a rescored batch
-   publishes the same `anomaly_id` again, so consumers deduplicate on it. Message shape:
+   waits for every delivery report. A retry or a rescored batch can publish the same
+   `anomaly_id` again, so consumers deduplicate on it. Delivery is at least once only for
+   anomalies the next run flags again; see the gap below. Message shape:
    [event-schema.md](event-schema.md#anomaly-message).
 3. **Redis:** one Lua script per anomaly sets `applied:anomaly:<event_id>` (24 h TTL) and, only
    if the marker is new, increments the machine and dashboard `anomaly_count`
@@ -86,6 +87,12 @@ A crash at any point repeats these steps harmlessly, apart from two cases the dr
 and the rebuild repairs ([redis.md](redis.md#drift-check-and-rebuild)): a record stored before a
 crash whose reading is rescored as `transition` after the restart is never counted, and an
 anomaly retried after its marker expired is counted twice.
+
+One gap has no repair: if the scorer stops after MongoDB stored a batch's records but before
+Kafka confirmed them (exit 2, or a crash), the restart rescores the batch with a fresh feature
+state. Readings in the first 300 s of event time are then `transition` and are not flagged, so
+their records stay in `machine_events` but are never published on `sensor.anomalies`. The topic
+is a notification feed, not a complete history: read `machine_events` for every anomaly.
 
 ## Tests
 

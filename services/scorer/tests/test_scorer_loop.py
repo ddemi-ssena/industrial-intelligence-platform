@@ -238,3 +238,19 @@ def test_a_model_contract_breach_is_fatal(verdicts: list[sl.Verdict], message: s
     with pytest.raises(FatalError, match=message):
         h.scorer().run()
     assert h.commits == []
+
+
+@pytest.mark.parametrize("score", [math.nan, math.inf, -math.inf])
+def test_a_flagged_non_finite_score_is_fatal_before_any_write(score: float) -> None:
+    h = Harness([[_msg(0, 0), _msg(1, 1)]], {"1.5": sl.Verdict(sl.SCORED, score, True)})
+    with pytest.raises(FatalError, match="non-finite score"):
+        h.scorer().run()
+    assert h.log == ["score"]
+    assert h.stored == {} and h.sent == [] and h.commits == []
+
+
+def test_an_unflagged_non_finite_score_is_not_written_and_commits() -> None:
+    h = Harness([[_msg(0, 0), _msg(1, 1)]], {"1.5": sl.Verdict(sl.SCORED, math.nan, False)})
+    result = h.scorer().run()
+    assert h.log == ["score", "commit"]
+    assert (result.stats.scored, result.stats.anomalies, result.exit_code) == (2, 0, 0)
