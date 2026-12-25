@@ -61,11 +61,12 @@ class StartupError(Exception):
     """Kafka is unreachable or not prepared; the message says how to fix it."""
 
 
-def make_consumer(bootstrap_servers: str) -> Consumer:
+def make_consumer(bootstrap_servers: str, group_id: str = GROUP_ID) -> Consumer:
     return Consumer(
         {
             "bootstrap.servers": bootstrap_servers,
             **CONSUMER_CONFIG,
+            "group.id": group_id,
             "logger": logging.getLogger("iip_processor.librdkafka"),
         }
     )

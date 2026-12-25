@@ -133,15 +133,21 @@ read-only unless `--repair` is given.
 
 ## machine_events (regular collection)
 
-Machine-level events. So far it holds only the four documented failure intervals, loaded by
-`iip-load-events` from [`data/reference/failure_intervals.csv`](../data/reference/failure_intervals.csv).
-Anomaly records arrive with the online scorer (feature 19), which widens the validator.
+Machine-level events of two types. The validator holds one schema per type (`oneOf`), and a
+record must match exactly one of them; each schema requires every field it lists and allows no
+other.
+
+- **`failure`:** the four documented failure intervals, loaded by `iip-load-events` from
+  [`data/reference/failure_intervals.csv`](../data/reference/failure_intervals.csv).
+- **`anomaly`:** one record per reading the online scorer flagged ([scorer.md](scorer.md)).
+
+**Failure records**
 
 | field | type | notes |
 |---|---|---|
 | `_id` | string `failure:<machine_id>:<row>` | deterministic, so loading again is safe |
 | `machine_id` | string | `METROPT_COMPRESSOR_01`; the file names no machine |
-| `event_type` | `failure` | the only type so far |
+| `event_type` | `failure` | |
 | `timestamp` | date | equal to `start`, for time-ordered queries across event types |
 | `start`, `end` | date | the interval; the file gives no timezone, so it is read as UTC like the readings ([ADR-0004](adr/0004-event-identity.md)); `end > start` |
 | `failure_type`, `severity` | string `^[a-z0-9_]+$` | normalised: `Air leak` and `Air Leak` both become `air_leak`, `High stress` becomes `high_stress` |
@@ -151,6 +157,20 @@ Anomaly records arrive with the online scorer (feature 19), which widens the val
   16:00" verbatim; they are not separate events. They have no year, and row 2 names a
   maintenance date (30 Apr) before its failure (29 May).
 - **Validator.** Every field above is required and no other is allowed.
+
+**Anomaly records** (`iip_core.anomalies.anomaly_document`). They carry no wall-clock time, so
+writing the same anomaly again produces the same document.
+
+| field | type | notes |
+|---|---|---|
+| `_id` | string `anomaly:<event_id>` | one anomaly per reading; a repeated insert is a duplicate key, which the scorer treats as success |
+| `machine_id` | string | the reading's |
+| `event_type` | `anomaly` | |
+| `timestamp` | date | the reading's time |
+| `event_id` | string `mp3-` + 32 hex | the scored reading in `sensor_readings` |
+| `score` | double | finite; higher is more anomalous |
+| `model_name`, `model_version` | string, non-empty | the version that first flagged the reading; a later champion does not rewrite it |
+| `sensor_data` | object | the 15 sensors: analogs as doubles, digitals as int `0`/`1`; no other field |
 - **Index:** `machine_time_desc` `{machine_id: 1, timestamp: -1}`.
 
 **Loading.** `uv run --env-file .env iip-load-events` (from the repository root; `--file` picks

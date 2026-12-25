@@ -80,10 +80,12 @@ const DQ_SCHEMA = {
   ],
 };
 
+// `machine_events` holds one schema per event type (docs/mongodb.md); a record must match exactly
+// one of them.
+//
 // Failure records loaded from data/reference/failure_intervals.csv by `iip-load-events`
-// (iip_core.machine_events, docs/mongodb.md). Only `failure` exists so far; feature 19 adds
-// `anomaly` records and must widen this validator (for example a `oneOf` per event type).
-const MACHINE_EVENTS_SCHEMA = {
+// (iip_core.machine_events).
+const FAILURE_EVENT_SCHEMA = {
   bsonType: "object",
   required: [
     "_id", "machine_id", "event_type", "timestamp", "start", "end", "failure_type", "severity",
@@ -114,6 +116,45 @@ const MACHINE_EVENTS_SCHEMA = {
     },
   },
 };
+
+// Anomaly records written by the online scorer `iip-scorer` (iip_core.anomalies): one per
+// flagged reading, identified by its `event_id`.
+const ANALOG_SENSORS = [
+  "TP2", "TP3", "H1", "DV_pressure", "Reservoirs", "Oil_temperature", "Motor_current",
+];
+const DIGITAL_SENSORS = [
+  "COMP", "DV_eletric", "Towers", "MPG", "LPS", "Pressure_switch", "Oil_level",
+  "Caudal_impulses",
+];
+const ANOMALY_EVENT_SCHEMA = {
+  bsonType: "object",
+  required: [
+    "_id", "machine_id", "event_type", "timestamp", "event_id", "score", "model_name",
+    "model_version", "sensor_data",
+  ],
+  additionalProperties: false,
+  properties: {
+    _id: { bsonType: "string", pattern: "^anomaly:mp3-[0-9a-f]{32}$" },
+    machine_id: { bsonType: "string", minLength: 1 },
+    event_type: { enum: ["anomaly"] },
+    timestamp: { bsonType: "date" },
+    event_id: { bsonType: "string", pattern: "^mp3-[0-9a-f]{32}$" },
+    score: { bsonType: "double" },
+    model_name: { bsonType: "string", minLength: 1 },
+    model_version: { bsonType: "string", minLength: 1 },
+    sensor_data: {
+      bsonType: "object",
+      required: [...ANALOG_SENSORS, ...DIGITAL_SENSORS],
+      additionalProperties: false,
+      properties: Object.fromEntries([
+        ...ANALOG_SENSORS.map((name) => [name, { bsonType: "double" }]),
+        ...DIGITAL_SENSORS.map((name) => [name, { bsonType: "int", enum: [0, 1] }]),
+      ]),
+    },
+  },
+};
+
+const MACHINE_EVENTS_SCHEMA = { oneOf: [FAILURE_EVENT_SCHEMA, ANOMALY_EVENT_SCHEMA] };
 
 const COLLECTIONS = [
   {

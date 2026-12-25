@@ -18,6 +18,7 @@ from iip_core.events import (
     SENSOR_NAMES,
     SensorEvent,
     ValidationIssue,
+    ValidationResult,
     event_id,
     is_event_id,
     parse_source_timestamp,
@@ -98,6 +99,29 @@ def encode_processed(event: SensorEvent) -> bytes:
             "processing_version": PROCESSING_VERSION,
         }
     )
+
+
+def decode_processed(raw: bytes | None) -> ValidationResult:
+    """Parse and validate one `sensor.processed` value: the event contract plus a
+    `processing_version` string. Never raises on malformed input."""
+    if raw is None:
+        return ValidationResult(None, (ValidationIssue("", "missing_value"),))
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):
+        return ValidationResult(None, (ValidationIssue("", "invalid_json"),))
+    if not isinstance(payload, dict):
+        return ValidationResult(None, (ValidationIssue("", "not_an_object"),))
+    version = payload.pop("processing_version", None)
+    result = validate_event(payload)
+    issues = list(result.issues)
+    if version is None:
+        issues.append(ValidationIssue("processing_version", "missing_field"))
+    elif not isinstance(version, str):
+        issues.append(ValidationIssue("processing_version", "wrong_type"))
+    if issues:
+        return ValidationResult(None, tuple(issues))
+    return result
 
 
 def reading_document(event: SensorEvent, token: int) -> dict[str, object]:

@@ -86,8 +86,8 @@ Created by the one-shot `kafka-init` compose service
 | topic | partitions | retention | carries |
 |---|---|---|---|
 | `sensor.raw` | 3 | 7 days | `SensorEvent` wire form, from the producer |
-| `sensor.processed` | 3 | 7 days | processed events, from the processor, for the scorer (later features) |
-| `sensor.anomalies` | 1 | 7 days | scored anomalies (later features) |
+| `sensor.processed` | 3 | 7 days | processed events, from the processor, for the scorer |
+| `sensor.anomalies` | 1 | 7 days | anomalies flagged by the scorer ([anomaly message](#anomaly-message)) |
 | `sensor.dlq` | 1 | 7 days | rejected rows and messages with their issue codes |
 
 All topics have replication factor 1 (single broker) and `cleanup.policy=delete`. Messages are
@@ -209,6 +209,29 @@ either stage, in the `data_quality_logs` collection of `MONGO_DATABASE` (validat
 Writes are upserts with `$setOnInsert`, so a redelivered DLQ message neither duplicates nor
 changes its document. Indexes and schema validation arrive with the MongoDB collections
 (feature 7).
+
+## Anomaly message
+
+The online scorer ([scorer.md](scorer.md)) publishes one `sensor.anomalies` message per flagged
+reading, built by `iip_core.anomalies.anomaly_message`. Key: `machine_id` (UTF-8). Value:
+compact UTF-8 JSON, the same bytes for the same anomaly:
+
+```json
+{"anomaly_id":"anomaly:mp3-...","event_id":"mp3-...","machine_id":"METROPT_COMPRESSOR_01",
+ "timestamp":"2020-06-05T10:05:12Z","score":0.7123,"model_name":"iip_anomaly_detector",
+ "model_version":"1","sensor_data":{"TP2":8.1,"...":0.0,"COMP":0,"...":1}}
+```
+
+| field | notes |
+|---|---|
+| `anomaly_id` | `anomaly:<event_id>`, also the `machine_events` `_id`; deduplicate on it |
+| `event_id`, `machine_id`, `timestamp` | the scored reading's, `timestamp` in the wire form |
+| `score` | finite float, higher is more anomalous; not comparable across model versions |
+| `model_name`, `model_version` | the registered model and the version that flagged it (strings) |
+| `sensor_data` | the reading's 15 sensors: analogs as floats, digitals as `0`/`1` |
+
+Delivery is at least once: a retried or rescored batch publishes the same `anomaly_id` again.
+MongoDB `machine_events` holds exactly one record per anomaly and is the source of truth.
 
 ## Processor delivery guarantee
 

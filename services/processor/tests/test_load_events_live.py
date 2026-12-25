@@ -15,6 +15,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from iip_core import events as ev
+from iip_core.anomalies import anomaly_document
 from iip_processor import cli_load_events as le
 from iip_processor import mongo_store as ms
 from pymongo.database import Database
@@ -85,6 +87,38 @@ def test_the_validator_rejects_a_bad_record(db: Database[Doc], change: Doc) -> N
         del record["severity"]
     with pytest.raises(WriteError) as error:
         db[le.COLLECTION].insert_one(record)
+    assert error.value.code == 121
+
+
+def _anomaly() -> Doc:
+    values: dict[str, object] = dict.fromkeys(ev.ANALOG_SENSORS, 1.5)
+    values.update(dict.fromkeys(ev.DIGITAL_SENSORS, 1))
+    event = ev.build_event("2020-04-18 00:00:01", values)
+    return anomaly_document(event, 0.75, "iip_anomaly_detector", "1")
+
+
+def test_the_validator_accepts_an_anomaly_next_to_a_failure(db: Database[Doc]) -> None:
+    db[le.COLLECTION].insert_many([_record(), _anomaly()])
+    assert db[le.COLLECTION].find_one({"event_type": "anomaly"}) == _anomaly()
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"extra": 1},
+        {"event_type": "failure"},
+        {"_id": "anomaly:x"},
+        {"score": 1},  # an int, not a double
+        {"model_version": ""},
+        {"start": datetime(2020, 4, 18, tzinfo=UTC)},  # a failure field
+        {"sensor_data": {**_anomaly()["sensor_data"], "COMP": 2}},
+        {"sensor_data": {**_anomaly()["sensor_data"], "TP2": "1.5"}},
+        {"sensor_data": {**_anomaly()["sensor_data"], "extra": 1.0}},
+    ],
+)
+def test_the_validator_rejects_a_bad_anomaly(db: Database[Doc], change: Doc) -> None:
+    with pytest.raises(WriteError) as error:
+        db[le.COLLECTION].insert_one({**_anomaly(), **change})
     assert error.value.code == 121
 
 

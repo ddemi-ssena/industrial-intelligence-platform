@@ -87,6 +87,55 @@ def test_a_processor_that_advances_during_the_check_is_not_drift() -> None:
     assert ls.compare(_redis("string:3", OLD), IDLE, _redis("string:900", later)) == []
 
 
+FLAGGED = replace(IDLE, anomalies={M: 3, "SIM_02": 1})
+
+
+def _counted(total: str, mine: str = "string:3", other: str = "string:1") -> ls.Snapshot:
+    counts = {k: v for k, v in {M: mine, "SIM_02": other}.items() if v != "none"}
+    return replace(_redis("string:5"), anomaly_total=total, anomaly_counts=counts)
+
+
+def test_matching_anomaly_counters_have_no_drift() -> None:
+    assert FLAGGED.anomaly_total == 4
+    assert _drift(_counted("string:4"), FLAGGED) == []
+
+
+def test_missing_and_zero_counters_match_no_anomalies() -> None:
+    assert _drift(_redis("string:5")) == []
+    zero = replace(_redis("string:5"), anomaly_total="string:0", anomaly_counts={M: "string:0"})
+    assert _drift(zero) == []
+
+
+@pytest.mark.parametrize(
+    ("redis", "expected_text"),
+    [
+        (_counted("string:5"), "dashboard anomaly_count 5 is above the 4 anomaly records"),
+        (_counted("string:3"), "dashboard anomaly_count 3 is below the 4 anomaly records"),
+        (_counted("none"), "dashboard anomaly_count 0 is below"),
+        (_counted("string:x"), "dashboard anomaly_count is not an integer (string:x)"),
+        (_counted("string:4", mine="string:4"), f"anomaly_count of {M} 4 is above the 3"),
+        (_counted("string:4", other="none"), "anomaly_count of SIM_02 0 is below the 1"),
+        (_counted("string:4", mine="list"), f"anomaly_count of {M} is not an integer (list)"),
+    ],
+)
+def test_each_anomaly_counter_drift_is_one_line(redis: ls.Snapshot, expected_text: str) -> None:
+    [line] = _drift(redis, FLAGGED)
+    assert expected_text in line
+
+
+def test_a_counter_for_a_machine_without_anomalies_is_drift() -> None:
+    redis = replace(
+        _redis("string:5"), anomaly_total="string:0", anomaly_counts={"GHOST": "string:2"}
+    )
+    [line] = _drift(redis)
+    assert line == "anomaly_count of GHOST 2 is above the 0 anomaly records"
+
+
+def test_a_scorer_that_advances_during_the_check_is_not_drift() -> None:
+    before, after = _counted("string:3", "string:2"), _counted("string:9", "string:8")
+    assert ls.compare(before, FLAGGED, after) == []
+
+
 def test_cli_needs_settings_and_never_shows_the_password(
     caplog: pytest.LogCaptureFixture,
 ) -> None:

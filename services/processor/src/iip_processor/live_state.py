@@ -1,15 +1,17 @@
 """Drift check and rebuild of the Redis live state from MongoDB (ADR-0003, docs/redis.md).
 
 The state covers exactly the DONE ledger entries. Anything else is still to be retried by the
-processor (its offset is not committed), and that retry applies it to Redis. The check is
-read-only and tolerates a running processor; the rebuild needs the processor stopped.
+processor (its offset is not committed), and that retry applies it to Redis. The anomaly
+counters cover exactly the anomaly records in `machine_events`, which the scorer writes before it
+counts them. The check is read-only and tolerates a running processor; the rebuild needs the
+processor and the scorer stopped.
 """
 
 import hashlib
 import json
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from itertools import batched
 from typing import Any, Final
 
@@ -23,9 +25,12 @@ from redis.exceptions import TimeoutError as RedisTimeoutError
 from iip_processor.loop import FatalError
 from iip_processor.persistence import DONE
 from iip_processor.reconcile import copy_from_document
-from iip_processor.redis_state import PROCESSOR_CLIENT, classify
+from iip_processor.redis_state import PROCESSOR_CLIENT, SCORER_CLIENT, classify
 
 CLIENT_NAME: Final = "iip-live-state"
+MACHINE_EVENTS: Final = "machine_events"
+ANOMALY: Final = "anomaly"
+WRITERS: Final = (PROCESSOR_CLIENT, SCORER_CLIENT)  # the rebuild refuses to run while connected
 VERSION_KEY: Final = "state:version"
 FETCH_CHUNK: Final = 1_000
 OLD_STATE_TTL_S: Final = 60  # a reader that just resolved the old version can still finish
@@ -50,7 +55,8 @@ local function fingerprint(key)
 end
 local old, new = 'v' .. plan.version .. ':dashboard:', 'v' .. plan.next .. ':dashboard:'
 if (redis.call('GET', 'state:version') or '1') ~= plan.version
-  or fingerprint(old .. 'total_events') ~= plan.baseline then
+  or fingerprint(old .. 'total_events') ~= plan.baseline
+  or fingerprint(old .. 'anomaly_count') ~= plan.anomaly_baseline then
   return 0
 end
 local updated = value(old .. 'last_update')
@@ -60,6 +66,7 @@ if string.sub(updated, 1, 7) == 'string:' then
   redis.call('SET', new .. 'last_update', string.sub(updated, 8))
 end
 for key, pairs_list in pairs(plan.latest) do redis.call('HSET', key, unpack(pairs_list)) end
+for key, count in pairs(plan.counts) do redis.call('SET', key, count) end
 for _, id in ipairs(plan.not_done) do redis.call('DEL', 'applied:reading:' .. id) end
 redis.call('SET', 'state:version', plan.next)
 for _, key in ipairs(plan.expire) do redis.call('EXPIRE', key, plan.ttl) end
@@ -82,9 +89,27 @@ class Expected:
     not_done: tuple[str, ...]
     newest_ms: Mapping[str, int]  # per machine, the newest stored reading in any state
     latest: Mapping[str, Hash]  # per machine, the hash of the newest DONE reading
+    anomalies: Mapping[str, int] = field(default_factory=dict)  # per machine, anomaly records
+
+    @property
+    def anomaly_total(self) -> int:
+        return sum(self.anomalies.values())
 
 
-def read_expected(ledger: Collection[Document], readings: Collection[Document]) -> Expected:
+def read_anomalies(events: Collection[Document]) -> dict[str, int]:
+    """The number of anomaly records per machine in `machine_events`."""
+    pipeline: list[Document] = [
+        {"$match": {"event_type": ANOMALY}},
+        {"$group": {"_id": "$machine_id", "n": {"$sum": 1}}},
+    ]
+    return {str(row["_id"]): int(row["n"]) for row in events.aggregate(pipeline)}
+
+
+def read_expected(
+    ledger: Collection[Document],
+    readings: Collection[Document],
+    events: Collection[Document] | None = None,
+) -> Expected:
     newest_ms: dict[str, int] = {}
     latest: dict[str, Hash] = {}
     for machine in readings.distinct("meta.machine_id"):
@@ -104,6 +129,7 @@ def read_expected(ledger: Collection[Document], readings: Collection[Document]) 
         not_done=tuple(str(e["_id"]) for e in ledger.find({"state": {"$ne": DONE}}, {"_id": 1})),
         newest_ms=newest_ms,
         latest=latest,
+        anomalies=read_anomalies(events) if events is not None else {},
     )
 
 
@@ -130,6 +156,8 @@ class Snapshot:
     version: int
     total: str  # "string:<value>", or the Redis type of the key ("none" when it is missing)
     latest: Mapping[str, Hash | None]  # None: the key exists but is not a hash
+    anomaly_total: str = "none"  # like `total`
+    anomaly_counts: Mapping[str, str] = field(default_factory=dict)  # per machine, like `total`
 
 
 def _text(raw: Any) -> str:
@@ -154,6 +182,18 @@ def _latest_key(version: int, machine: str) -> str:
     return f"v{version}:machine:{machine}:latest_reading"
 
 
+def _count_key(version: int, machine: str) -> str:
+    return f"v{version}:machine:{machine}:anomaly_count"
+
+
+def _machines(client: Redis, key: Callable[[int, str], str], version: int) -> set[str]:
+    head, tail = key(version, "\n").split("\n")
+    return {
+        _text(found).removeprefix(head).removesuffix(tail)
+        for found in client.scan_iter(match=f"{head}*{tail}", count=1_000)
+    }
+
+
 def read_version(client: Redis) -> int:
     found = _value(client, VERSION_KEY)
     if found == "none":
@@ -167,20 +207,27 @@ def read_version(client: Redis) -> int:
 def read_snapshot(client: Redis, machines: Iterable[str] = ()) -> Snapshot:
     """The current version's state for every machine Redis knows, plus the ones named."""
     version = read_version(client)
-    head, tail = _latest_key(version, "\n").split("\n")
-    found = {
-        _text(key).removeprefix(head).removesuffix(tail)
-        for key in client.scan_iter(match=f"{head}*{tail}", count=1_000)
-    }
+    named = set(machines)
     latest: dict[str, Hash | None] = {}
-    for machine in sorted(found | set(machines)):
+    for machine in sorted(_machines(client, _latest_key, version) | named):
         key = _latest_key(version, machine)
         kind = _text(client.type(key))
         if kind == "hash":
             latest[machine] = {_text(k): _text(v) for k, v in client.hgetall(key).items()}
         elif kind != "none":
             latest[machine] = None
-    return Snapshot(version, _value(client, f"v{version}:dashboard:total_events"), latest)
+    counts = {
+        machine: found
+        for machine in sorted(_machines(client, _count_key, version) | named)
+        if (found := _value(client, _count_key(version, machine))) != "none"
+    }
+    return Snapshot(
+        version,
+        _value(client, f"v{version}:dashboard:total_events"),
+        latest,
+        _value(client, f"v{version}:dashboard:anomaly_count"),
+        counts,
+    )
 
 
 # ------------------------------------------------------------------ drift check
@@ -205,11 +252,34 @@ def _integer(text: str | None) -> int | None:
     return value if value in INT64 else None
 
 
-def total_of(snapshot: Snapshot) -> int | None:
-    """The counter; 0 when it is missing, None when it is not an integer."""
-    if snapshot.total == "none":
+def count_of(value: str) -> int | None:
+    """A counter key's value; 0 when it is missing, None when it is not an integer."""
+    if value == "none":
         return 0
-    return _integer(snapshot.total.removeprefix("string:"))
+    return _integer(value.removeprefix("string:"))
+
+
+def total_of(snapshot: Snapshot) -> int | None:
+    """The reading counter; 0 when it is missing, None when it is not an integer."""
+    return count_of(snapshot.total)
+
+
+def _anomaly_drift(what: str, before: str, expected: int, after: str) -> list[str]:
+    """The scorer counts an anomaly in Redis after storing it in MongoDB, so a counter read
+    before MongoDB can never exceed it. A counter read after MongoDB that is lower is drift, or
+    a scorer batch between the two writes: a second check tells them apart."""
+    problems = []
+    first, last = count_of(before), count_of(after)
+    if last is None:
+        problems.append(f"{what} is not an integer ({after})")
+    elif last < expected:
+        problems.append(
+            f"{what} {last} is below the {expected} anomaly records (or a scorer batch was in "
+            "flight; check again)"
+        )
+    if first is not None and first > expected:
+        problems.append(f"{what} {first} is above the {expected} anomaly records")
+    return problems
 
 
 def compare(before: Snapshot, expected: Expected, after: Snapshot) -> list[str]:
@@ -256,13 +326,26 @@ def compare(before: Snapshot, expected: Expected, after: Snapshot) -> list[str]:
         newest = expected.newest_ms.get(machine)
         if first is not None and first_ms is not None and (newest is None or first_ms > newest):
             problems.append(f"{what} is {first.get('timestamp')}, newer than any stored reading")
+
+    problems += _anomaly_drift(
+        "dashboard anomaly_count", before.anomaly_total, expected.anomaly_total, after.anomaly_total
+    )
+    for machine in sorted(
+        set(before.anomaly_counts) | set(after.anomaly_counts) | set(expected.anomalies)
+    ):
+        problems += _anomaly_drift(
+            f"anomaly_count of {machine}",
+            before.anomaly_counts.get(machine, "none"),
+            expected.anomalies.get(machine, 0),
+            after.anomaly_counts.get(machine, "none"),
+        )
     return problems
 
 
 def check(client: Redis, load: Callable[[], Expected]) -> Report:
     before = read_snapshot(client)
     expected = load()
-    after = read_snapshot(client, expected.latest)
+    after = read_snapshot(client, [*expected.latest, *expected.anomalies])
     if after.version != before.version:
         raise FatalError("state:version changed during the check (a rebuild ran); run it again")
     return Report(after, expected, tuple(compare(before, expected, after)))
@@ -273,10 +356,10 @@ def check(client: Redis, load: Callable[[], Expected]) -> Report:
 
 def _require_stopped(client: Redis, db: int) -> None:
     for other in client.client_list():
-        if other.get("name") == PROCESSOR_CLIENT and other.get("db") == str(db):
+        name = other.get("name")
+        if name in WRITERS and other.get("db") == str(db):
             raise FatalError(
-                "a processor is connected to Redis; stop iip-processor before a rebuild "
-                "(nothing was changed)"
+                f"{name} is connected to Redis; stop {name} before a rebuild (nothing was changed)"
             )
 
 
@@ -287,9 +370,10 @@ def _flat(fields: Hash) -> Sequence[str]:
 def rebuild(client: Redis, db: int, load: Callable[[], Expected]) -> Snapshot:
     """Write the state `load` returns as the next version and switch to it, in one script.
     Returns the replaced state. Raises `FatalError` without changing anything when a processor
-    is connected, or when the counter or the version moved while `load` ran."""
+    or a scorer is connected, or when a counter or the version moved while `load` ran."""
     previous = read_snapshot(client)
     baseline = _fingerprint(client, f"v{previous.version}:dashboard:total_events")
+    anomaly_baseline = _fingerprint(client, f"v{previous.version}:dashboard:anomaly_count")
     _require_stopped(client, db)
     expected = load()
     _require_stopped(client, db)
@@ -300,13 +384,24 @@ def rebuild(client: Redis, db: int, load: Callable[[], Expected]) -> Snapshot:
         "version": str(version),
         "next": str(following),
         "baseline": baseline,
+        "anomaly_baseline": anomaly_baseline,
         "total": str(expected.done),
         "latest": {_latest_key(following, m): _flat(f) for m, f in expected.latest.items()},
+        # Only counts above 0: a missing counter is 0, like before the first anomaly.
+        "counts": {
+            key: str(n)
+            for key, n in [
+                (f"v{following}:dashboard:anomaly_count", expected.anomaly_total),
+                *((_count_key(following, m), n) for m, n in expected.anomalies.items()),
+            ]
+            if n > 0
+        },
         "not_done": expected.not_done,
         # Normally nothing: only a pointer that was moved back by hand leaves keys here.
         "clear": [_text(k) for k in client.scan_iter(match=f"v{following}:*", count=1_000)],
-        "expire": [old + "total_events", old + "last_update"]
-        + [_latest_key(version, m) for m in previous.latest],
+        "expire": [old + "total_events", old + "last_update", old + "anomaly_count"]
+        + [_latest_key(version, m) for m in previous.latest]
+        + [_count_key(version, m) for m in previous.anomaly_counts],
         "ttl": str(OLD_STATE_TTL_S),
     }
     try:
@@ -322,7 +417,7 @@ def rebuild(client: Redis, db: int, load: Callable[[], Expected]) -> Snapshot:
         raise classify(exc, "rebuild switch") from exc
     if switched != 1:
         raise FatalError(
-            "the live state changed during the rebuild; stop iip-processor and run it again "
-            "(nothing was changed)"
+            "the live state changed during the rebuild; stop iip-processor and iip-scorer and "
+            "run it again (nothing was changed)"
         )
     return previous

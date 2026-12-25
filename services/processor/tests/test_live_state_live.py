@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 from iip_core import events as ev
+from iip_core.anomalies import anomaly_document
 from iip_core.processing import live_fields, reading_document
 from iip_processor import cli_live_state
 from iip_processor import live_state as ls
@@ -94,7 +95,11 @@ def _store(db: Database[Doc], events: Sequence[ev.SensorEvent], state: str = DON
 
 
 def _load(db: Database[Doc]) -> Callable[[], ls.Expected]:
-    return lambda: ls.read_expected(db[ms.LEDGER], db[ms.READINGS])
+    return lambda: ls.read_expected(db[ms.LEDGER], db[ms.READINGS], db[ls.MACHINE_EVENTS])
+
+
+def _flag(db: Database[Doc], events: Sequence[ev.SensorEvent]) -> None:
+    db[ls.MACHINE_EVENTS].insert_many([anomaly_document(e, 0.9, "m", "1") for e in events])
 
 
 def _dump(redis: Redis) -> dict[bytes | str, object]:
@@ -301,6 +306,79 @@ def test_a_connected_processor_refuses_the_rebuild(
     finally:
         processor.close()
     assert redis.dbsize() == 0
+
+
+def test_expected_state_counts_anomalies_per_machine(db: Database[Doc]) -> None:
+    other = _event(9, "SIM_02")
+    _flag(db, [E1, E2, other])
+    db[ls.MACHINE_EVENTS].insert_one({"_id": "failure:x:1", "event_type": "failure"})
+    expected = _load(db)()
+    assert expected.anomalies == {M: 2, "SIM_02": 1}
+    assert expected.anomaly_total == 3
+
+
+def _count(redis: Redis, counts: dict[str, int], total: int) -> None:
+    """What the scorer's counters hold (iip_scorer.redis_counters)."""
+    for machine, n in counts.items():
+        redis.set(f"v1:machine:{machine}:anomaly_count", n)
+    redis.set("v1:dashboard:anomaly_count", total)
+
+
+def test_the_check_compares_the_anomaly_counters(db: Database[Doc], redis: Redis) -> None:
+    _store(db, [E1, E2])
+    rs.RedisLiveState(redis).apply([E1, E2])
+    _flag(db, [E2])
+    drift = ls.check(redis, _load(db)).drift
+    assert len(drift) == 2 and all("below the 1 anomaly records" in d for d in drift)
+    _count(redis, {M: 1}, 1)
+    assert ls.check(redis, _load(db)).drift == ()
+
+
+def test_rebuild_writes_the_anomaly_counters(db: Database[Doc], redis: Redis) -> None:
+    other = _event(9, "SIM_02")
+    _store(db, [E1, E2])
+    _flag(db, [E1, E2, other])
+    _count(redis, {M: 1, "GHOST": 5}, 6)
+    redis.set(f"applied:anomaly:{E1.event_id}", "1")
+    assert ls.check(redis, _load(db)).drift != ()
+    ls.rebuild(redis, TEST_DB, _load(db))
+    assert redis.get("v2:dashboard:anomaly_count") == b"3"
+    assert redis.get(f"v2:machine:{M}:anomaly_count") == b"2"
+    assert redis.get("v2:machine:SIM_02:anomaly_count") == b"1"
+    assert not redis.exists("v2:machine:GHOST:anomaly_count")
+    for key in ("v1:dashboard:anomaly_count", "v1:machine:GHOST:anomaly_count"):
+        assert 0 < redis.ttl(key) <= ls.OLD_STATE_TTL_S
+    assert redis.exists(f"applied:anomaly:{E1.event_id}")  # still covers the stored anomaly
+    assert ls.check(redis, _load(db)).drift == ()
+
+
+def test_rebuild_without_anomalies_writes_no_counter(db: Database[Doc], redis: Redis) -> None:
+    _store(db, [E1])
+    ls.rebuild(redis, TEST_DB, _load(db))
+    assert not redis.keys("v2:*anomaly_count")
+
+
+def test_a_connected_scorer_refuses_the_rebuild(db: Database[Doc], redis: Redis) -> None:
+    scorer = rs.make_client(_settings(), rs.SCORER_CLIENT)
+    try:
+        scorer.ping()
+        with pytest.raises(FatalError, match="stop iip-scorer"):
+            ls.rebuild(redis, TEST_DB, _load(db))
+    finally:
+        scorer.close()
+    assert redis.dbsize() == 0
+
+
+def test_an_anomaly_counted_during_the_rebuild_refuses_the_switch(
+    db: Database[Doc], redis: Redis
+) -> None:
+    def load() -> ls.Expected:
+        redis.incr("v1:dashboard:anomaly_count")
+        return _load(db)()
+
+    with pytest.raises(FatalError, match="changed during the rebuild"):
+        ls.rebuild(redis, TEST_DB, load)
+    assert redis.get(ls.VERSION_KEY) is None
 
 
 @pytest.mark.parametrize("change", ["total", "version"])

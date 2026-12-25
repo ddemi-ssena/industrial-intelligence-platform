@@ -1,6 +1,6 @@
 """`iip-live-state`: compare the Redis live state with MongoDB, or rebuild it (ADR-0003).
 
-Read-only by default. `--rebuild` needs the processor stopped. Run with
+Read-only by default. `--rebuild` needs the processor and the scorer stopped. Run with
 `uv run --env-file .env iip-live-state`. Exit 0 when Redis matches MongoDB, 1 on an error or a
 refused rebuild, 3 on drift.
 """
@@ -28,14 +28,17 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="iip-live-state",
         description=(
-            "Compare the Redis live state with MongoDB (read-only; safe while the processor "
-            "runs). With --rebuild, and iip-processor stopped, recompute it from MongoDB and "
-            "switch to it atomically. Exit 0: match, 1: error or refused rebuild, 3: drift. "
+            "Compare the Redis live state, reading and anomaly counters included, with MongoDB "
+            "(read-only; safe while the processor and the scorer run). With --rebuild, and "
+            "iip-processor and iip-scorer stopped, recompute it from MongoDB and switch to it "
+            "atomically. Exit 0: match, 1: error or refused rebuild, 3: drift. "
             "Settings come from MONGO_* and REDIS_PORT; run with `uv run --env-file .env`."
         ),
     )
     parser.add_argument(
-        "--rebuild", action="store_true", help="rebuild from MongoDB (stop iip-processor first)"
+        "--rebuild",
+        action="store_true",
+        help="rebuild from MongoDB (stop iip-processor and iip-scorer first)",
     )
     return parser.parse_args(argv)
 
@@ -60,7 +63,9 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
         database = mongo[settings.database]
 
         def load() -> ls.Expected:
-            return ls.read_expected(database[ms.LEDGER], database[ms.READINGS])
+            return ls.read_expected(
+                database[ms.LEDGER], database[ms.READINGS], database[ls.MACHINE_EVENTS]
+            )
 
         if args.rebuild:
             previous = ls.rebuild(redis, redis_settings.db, load)
@@ -87,6 +92,10 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
     )
     if previous is not None:
         summary += f" previous_version={previous.version} previous_total={ls.total_of(previous)}"
+    summary += (
+        f" redis_anomalies={ls.count_of(report.redis.anomaly_total)} "
+        f"anomalies={report.expected.anomaly_total}"
+    )
     log.info("summary: %s", summary)
     for problem in report.drift:
         log.warning("drift: %s", problem)

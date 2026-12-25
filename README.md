@@ -59,6 +59,8 @@ uv run iip-producer --help                     # --interval, --start/--end, --li
 uv run --env-file .env iip-processor           # Ctrl+C stops after the current batch
 uv run --env-file .env iip-reconcile           # duplicate check (read-only; --repair to fix)
 uv run --env-file .env iip-live-state          # Redis vs MongoDB (read-only; --rebuild to fix)
+# Score sensor.processed with the champion (needs the ml profile too; docs/scorer.md)
+uv run --env-file .env iip-scorer              # anomalies to machine_events, sensor.anomalies, Redis
 uv run --env-file .env iip-load-events         # failure intervals into machine_events
 
 # Live API and dashboard (docs/api.md): API on http://127.0.0.1:8100, dashboard on :5173
@@ -74,7 +76,7 @@ docker compose --profile pipeline down
 uv run poe dbt-build                           # dbt + quality tests: raw -> iip.duckdb, marts/*.parquet
 
 # MLflow (docs/mlflow.md): tracking server and model registry on http://127.0.0.1:5000
-docker compose --profile ml up -d              # MLflow + its own Postgres; stop Kafka/Redis/Airflow first
+docker compose --profile ml up -d              # MLflow + its own Postgres; stop Airflow (Kafka/Redis only for training)
 uv run --env-file .env pytest ml/tests/test_mlflow_live.py   # live round trip (throwaway iip_test_*)
 uv run --env-file .env python scripts/train_anomaly_models.py  # IF + LOF, sets @champion (about 11 min)
 uv run python scripts/evaluate_models.py       # model-evaluation.md from the score files (no MLflow)

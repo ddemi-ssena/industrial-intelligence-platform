@@ -60,7 +60,9 @@ def settings_from_env(env: Mapping[str, str]) -> MongoSettings:
     )
 
 
-def make_client(settings: MongoSettings) -> MongoClient[dict[str, Any]]:
+def make_client(
+    settings: MongoSettings, appname: str = "iip-processor"
+) -> MongoClient[dict[str, Any]]:
     return MongoClient(
         "localhost",
         settings.port,
@@ -70,7 +72,7 @@ def make_client(settings: MongoSettings) -> MongoClient[dict[str, Any]]:
         tz_aware=True,
         serverSelectionTimeoutMS=SERVER_SELECTION_TIMEOUT_MS,
         timeoutMS=CLIENT_TIMEOUT_MS,
-        appname="iip-processor",
+        appname=appname,
     )
 
 

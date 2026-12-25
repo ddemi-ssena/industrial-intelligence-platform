@@ -116,9 +116,15 @@ Run Python commands from the repo root and frontend commands from `frontend/`.
 - Load the documented failure intervals: `uv run --env-file .env iip-load-events` (upserts them
   into MongoDB `machine_events`; never deletes; exit 3 means records no longer in the file; see
   `docs/mongodb.md`)
+- Run the online scorer: `uv run --env-file .env iip-scorer` (scores `sensor.processed` with
+  `iip_anomaly_detector@champion`, resolved once at startup; writes each anomaly to MongoDB
+  `machine_events`, `sensor.anomalies` and the Redis anomaly counters; needs the core and `ml`
+  profiles up together and `.env`; about 250 MB on the host; see `docs/scorer.md`)
+- Scorer live tests: `uv run --env-file .env pytest services/scorer` (MongoDB store and Redis
+  counters; throwaway `iip_test_*` database and Redis database 15; skipped without `.env`)
 - Check the Redis live state: `uv run --env-file .env iip-live-state` (read-only comparison with
-  MongoDB; exit 3 means drift; `--rebuild` recomputes it from MongoDB and needs the processor
-  stopped; see `docs/redis.md`)
+  MongoDB, anomaly counters included; exit 3 means drift; `--rebuild` recomputes it from MongoDB
+  and needs the processor and the scorer stopped; see `docs/redis.md`)
 - Run the API: `uv run --env-file .env iip-api` (read-only; serves `/api/health`,
   `/api/machines/{machine_id}/status` and the `/api/stream` SSE relay on http://127.0.0.1:8100;
   `--port` changes the port; the frontend dev server proxies `/api` to it; see `docs/api.md`)
@@ -142,9 +148,9 @@ Run Python commands from the repo root and frontend commands from `frontend/`.
   `dbt/models/`; see `docs/pipeline.md`)
 - Start the ML profile: `docker compose --profile ml up -d` (MLflow 3.19.0 tracking server and
   model registry on http://127.0.0.1:5000 (use `127.0.0.1`, not `localhost`), with its own Postgres
-  and served artifacts; stop Kafka, Redis and Airflow first; every compose command needs
-  `MLFLOW_DB_PASSWORD` in `.env`; host tools reach it through `MLFLOW_TRACKING_URI`; see
-  `docs/mlflow.md`)
+  and served artifacts; stop Airflow first, and Kafka and Redis too unless the scorer runs;
+  every compose command needs `MLFLOW_DB_PASSWORD` in `.env`; host tools reach it through
+  `MLFLOW_TRACKING_URI`; see `docs/mlflow.md`)
 - Train the anomaly models: `uv run --env-file .env python scripts/train_anomaly_models.py`
   (Isolation Forest and LOF on steady readings, both registered in `iip_anomaly_detector`,
   `@champion` moved to the selected one; regenerates `docs/reports/anomaly-models.md` and

@@ -4,6 +4,8 @@ Redis holds the dashboard's live state: current values, counters and a pub/sub f
 derived from MongoDB and can be rebuilt; history is never read from Redis
 ([ADR-0003](adr/0003-redis-derived-state.md)). The processor writes it between PERSISTED and
 DONE in the ledger protocol ([ADR-0002](adr/0002-idempotent-timeseries-persistence.md), step 4).
+The online scorer writes the anomaly counters after storing each anomaly in MongoDB
+([scorer.md](scorer.md)).
 
 ## Server
 
@@ -26,6 +28,11 @@ Only the rebuild writes it; the processor never does.
 | `v<n>:dashboard:last_update` | epoch milliseconds (Redis server clock) | every applied event | none |
 | `v<n>:machine:<machine_id>:latest_reading` | hash | only when the event is newer | none |
 | `v<n>:machine:<machine_id>:status` | string `online` | every applied event | 60 s |
+| `applied:anomaly:<event_id>` | string `1` | once per anomaly (`SET NX`), by the scorer | 24 h |
+| `v<n>:machine:<machine_id>:anomaly_count` | integer | `INCR` once per newly counted anomaly | none |
+| `v<n>:dashboard:anomaly_count` | integer | `INCR` once per newly counted anomaly | none |
+
+A missing counter means 0.
 
 **`latest_reading` hash:** every value is a string.
 
@@ -56,6 +63,20 @@ pipeline. Redis runs each script atomically. The script:
 A batch that fails partway through is retried as a whole, and the markers skip the events that
 were already applied. The script has a `#!lua` shebang without `allow-oom`, so when Redis is full
 it rejects the whole script before it runs.
+
+## Anomaly counters
+
+The scorer (client name `iip-scorer`) runs one Lua script per anomaly, all of a batch in one
+non-transactional pipeline, after the anomaly is stored in MongoDB:
+
+1. It resolves `state:version` like the apply script; a value that is not a positive integer
+   stops the scorer.
+2. It runs `SET applied:anomaly:<event_id> 1 NX EX 86400`. If the marker exists it returns 0
+   and changes nothing, so retries and rescored batches never inflate a counter.
+3. It increments the machine's and the dashboard's `anomaly_count`, and returns 1.
+
+Like the apply script it has a `#!lua` shebang without `allow-oom`, so a full Redis rejects it
+before it runs. The scorer publishes nothing on `live:events`.
 
 ## `live:events` channel
 
@@ -90,14 +111,17 @@ Redis can still end up wrong:
 - readings that were DONE before the live state existed are not counted;
 - a Redis crash can lose about the last second of applies (`appendfsync everysec`) whose events
   are already DONE;
-- someone flushes Redis or edits a key.
+- someone flushes Redis or edits a key;
+- the scorer stores an anomaly, then stops before counting it, and after the restart rescores
+  that reading as `transition` ([scorer.md](scorer.md#consumer-group-and-order)), so it is never
+  counted; or an anomaly retried after its 24 h marker expired is counted twice.
 
 `iip-live-state` finds all of these, and `--rebuild` repairs them. Nothing runs either of them
 automatically yet.
 
 ```bash
 uv run --env-file .env iip-live-state             # compare only; changes nothing
-uv run --env-file .env iip-live-state --rebuild   # stop iip-processor first
+uv run --env-file .env iip-live-state --rebuild   # stop iip-processor and iip-scorer first
 ```
 
 | Exit code | Meaning |
@@ -112,6 +136,8 @@ DONE. Any other event is still to be retried, and that retry applies it.
 - `total_events` is the number of DONE entries.
 - `latest_reading` is the newest DONE reading of each machine, from its canonical copy (lowest
   `token`, then lowest `_id`).
+- `anomaly_count` of each machine, and the dashboard's, is the number of `machine_events`
+  records with `event_type: "anomaly"` for it (all machines for the dashboard).
 - `status` and `last_update` are not checked, because MongoDB cannot confirm them.
 - Whether DONE entries really have a copy is `iip-reconcile`'s job
   ([mongodb.md](mongodb.md#reconciliation)).
@@ -121,20 +147,29 @@ again, and reports drift only when events in flight cannot explain the differenc
 must lie between the number of DONE entries and the number of all entries. With the processor
 stopped and every entry DONE, the comparison is exact.
 
+The scorer counts an anomaly only after MongoDB holds it, so an anomaly counter read before
+MongoDB is never above the number of records, and one read after it is never below it unless a
+scorer batch sat between the two writes at that moment. A counter below the records is therefore
+reported as drift with "(or a scorer batch was in flight; check again)"; a second check tells the
+two apart. With the scorer stopped, the comparison is exact.
+
 **Rebuild.** It computes the state from MongoDB, then one Lua script does everything at once:
 
-1. It changes nothing if `state:version` or `total_events` moved since the rebuild started.
+1. It changes nothing if `state:version`, `total_events` or the dashboard `anomaly_count`
+   moved since the rebuild started.
 2. It writes the keys of version `n+1`. `last_update` is copied from the old version when it
-   exists. `status` is left out: the machine is `offline` until the next applied reading.
+   exists. `status` is left out: the machine is `offline` until the next applied reading. The
+   anomaly counters are written only when they are above 0. The `applied:anomaly:*` markers
+   stay: every anomaly they cover is a stored record, so it is in the new counts.
 3. It deletes the markers of events that are not DONE, so their retry counts them exactly once.
 4. It sets `state:version` to `n+1` and gives the old version's keys a 60 s TTL.
 
 Nothing is published on `live:events`. A subscriber sees the new total with the next delta, or
 by reading the keys.
 
-**The processor must be stopped.** The rebuild refuses to run while a client named
-`iip-processor` is connected to the same Redis database, checking at the start and again just
-before the switch. Two cases get past that check: an idle processor whose Redis connection was
+**The processor and the scorer must be stopped.** The rebuild refuses to run while a client named
+`iip-processor` or `iip-scorer` is connected to the same Redis database, checking at the start
+and again just before the switch. Two cases get past that check: an idle processor whose Redis connection was
 dropped, and one that starts in the last moment before the switch. The script still refuses if
 either has applied a new event by then. If the rebuild reports an unknown outcome (a timeout
 during the switch), run the check; rebuilding again is safe.

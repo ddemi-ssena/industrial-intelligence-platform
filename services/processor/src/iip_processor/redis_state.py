@@ -21,6 +21,7 @@ HOST: Final = "127.0.0.1"  # compose binds Redis to 127.0.0.1; "localhost" tries
 DEFAULT_PORT: Final = 6379
 SOCKET_TIMEOUT_S: Final = 5.0
 PROCESSOR_CLIENT: Final = "iip-processor"  # the rebuild refuses to run while it is connected
+SCORER_CLIENT: Final = "iip-scorer"  # the scorer's anomaly counters; the same applies
 MARKER_TTL_S: Final = 86_400  # covers apply -> DONE (ADR-0003)
 STATUS_TTL_S: Final = 60  # heartbeat: an absent status key means offline
 CHANNEL: Final = "live:events"

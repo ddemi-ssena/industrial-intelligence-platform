@@ -814,11 +814,25 @@ name = "iip-scorer"
 version = "0.1.0"
 source = { editable = "services/scorer" }
 dependencies = [
+    { name = "cloudpickle" },
     { name = "iip-core" },
+    { name = "iip-processor" },
+    { name = "mlflow-skinny" },
+    { name = "numpy" },
+    { name = "pandas" },
+    { name = "scikit-learn" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "iip-core", editable = "packages/iip_core" }]
+requires-dist = [
+    { name = "cloudpickle", specifier = ">=3.1" },
+    { name = "iip-core", editable = "packages/iip_core" },
+    { name = "iip-processor", editable = "services/processor" },
+    { name = "mlflow-skinny", specifier = "==3.19.0" },
+    { name = "numpy", specifier = ">=2" },
+    { name = "pandas", specifier = ">=3.1" },
+    { name = "scikit-learn", specifier = "==1.10.0" },
+]
 
 [[package]]
 name = "importlib-metadata"
