@@ -100,7 +100,9 @@ def built_dir(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 
 @pytest.fixture(scope="module")
-def built(built_dir: Path, failure: Callable[..., Doc]) -> Iterator[duckdb.DuckDBPyConnection]:
+def built(
+    built_dir: Path, failure: Callable[..., Doc], anomaly: Callable[..., Doc]
+) -> Iterator[duckdb.DuckDBPyConnection]:
     readings = [
         _reading(A, 1.0, 1, token=2, oid=OID_TOKEN2),
         _reading(A, 1.0, 1, token=1, oid=OID_LATER),
@@ -113,7 +115,9 @@ def built(built_dir: Path, failure: Callable[..., Doc]) -> Iterator[duckdb.DuckD
         "start": datetime(2020, 1, 31, 22, tzinfo=UTC),
         "end": datetime(2020, 2, 1, 1, tzinfo=UTC),
     }
-    events = [failure(row=1), failure(row=2), overlapping]
+    # Anomalies on readings A (inside row 3's interval) and DAY2 (outside every interval).
+    flagged = [anomaly(A, score=0.9), anomaly(DAY2[0][0], score=0.4, version="2")]
+    events = [failure(row=1), failure(row=2), overlapping, *flagged]
     con = _build(built_dir, readings, events)
     yield con
     con.close()
@@ -182,8 +186,9 @@ def test_staging_types_match_the_contract(built: duckdb.DuckDBPyConnection) -> N
 
 
 def test_staging_machine_events_are_typed_and_utc(built: duckdb.DuckDBPyConnection) -> None:
-    rows = _rows(built, "select * from stg_machine_events order by source_row")
+    rows = _rows(built, "select * from stg_machine_events where event_type = 'failure' order by 1")
     assert [r["source_row"] for r in rows] == [1, 2, 3]
+    assert all(r["score"] is None and r["event_id"] is None for r in rows)
     first = rows[0]
     assert first["machine_event_id"] == "failure:METROPT_COMPRESSOR_01:1"
     assert first["event_type"] == "failure"
@@ -285,6 +290,7 @@ def test_fct_machine_health_has_daily_facts(built: duckdb.DuckDBPyConnection) ->
     assert day1["max_gap_seconds"] == 43200.0  # 00:00 -> 12:00 beats 12:00 -> 23:59:50
     assert day2["max_gap_seconds"] is None
     assert (day1["failure_overlap_count"], day1["in_failure_window"]) == (1, True)
+    assert (day1["anomaly_count"], day2["anomaly_count"]) == (1, 1)
     assert (day2["failure_overlap_count"], day2["in_failure_window"]) == (0, False)
     assert day1["avg_oil_temperature"] == day1["avg_motor_current"] == 2.25
     assert day1["avg_reservoirs"] == 2.25
@@ -292,7 +298,35 @@ def test_fct_machine_health_has_daily_facts(built: duckdb.DuckDBPyConnection) ->
     assert day1["last_reading_at"] == datetime(2020, 2, 1, 23, 59, 50, tzinfo=UTC)
 
 
-MARTS = ("dim_date", "dim_machine", "fct_sensor_readings", "fct_machine_health")
+def test_fct_anomaly_events_has_one_row_per_anomaly(built: duckdb.DuckDBPyConnection) -> None:
+    rows = _rows(built, "select * from fct_anomaly_events order by anomaly_at")
+    inside, outside = rows
+    assert inside["anomaly_id"] == f"anomaly:{inside['event_id']}"
+    assert inside["anomaly_at"] == datetime(2020, 2, 1, tzinfo=UTC)
+    assert (inside["anomaly_date"], outside["anomaly_date"]) == (date(2020, 2, 1), date(2020, 2, 2))
+    assert (inside["score"], inside["model_version"]) == (0.9, "1")
+    assert (outside["score"], outside["model_version"]) == (0.4, "2")
+    assert (inside["in_failure_window"], outside["in_failure_window"]) == (True, False)
+    readings = {r["event_id"] for r in _rows(built, "select event_id from fct_sensor_readings")}
+    assert {inside["event_id"], outside["event_id"]} <= readings
+
+
+def test_a_day_without_anomalies_counts_zero(tmp_path: Path, failure: Callable[..., Doc]) -> None:
+    con = _build(tmp_path, [_reading(A, 1.0, 1)], [failure(row=1)])
+    try:
+        assert _rows(con, "select anomaly_count from fct_machine_health") == [{"anomaly_count": 0}]
+        assert con.execute("select count(*) from fct_anomaly_events").fetchall() == [(0,)]
+    finally:
+        con.close()
+
+
+MARTS = (
+    "dim_date",
+    "dim_machine",
+    "fct_sensor_readings",
+    "fct_machine_health",
+    "fct_anomaly_events",
+)
 
 
 def test_every_mart_is_exported_to_parquet(

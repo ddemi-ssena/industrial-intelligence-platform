@@ -685,6 +685,7 @@ source = { editable = "services/api" }
 dependencies = [
     { name = "fastapi" },
     { name = "iip-core" },
+    { name = "pyarrow" },
     { name = "pymongo" },
     { name = "redis" },
     { name = "uvicorn" },
@@ -694,6 +695,7 @@ dependencies = [
 requires-dist = [
     { name = "fastapi", specifier = ">=0.168.3" },
     { name = "iip-core", editable = "packages/iip_core" },
+    { name = "pyarrow", specifier = ">=18" },
     { name = "pymongo", specifier = ">=4.20.3" },
     { name = "redis", specifier = ">=8.2.1" },
     { name = "uvicorn", specifier = ">=0.58.0" },

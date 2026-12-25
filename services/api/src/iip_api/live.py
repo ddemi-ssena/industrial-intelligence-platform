@@ -11,7 +11,7 @@ import logging
 import math
 import re
 import time
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any, Final, Protocol
 
@@ -131,6 +131,29 @@ def read_status(redis: Redis, machine_id: str) -> dict[str, Any]:
     pipe.get(machine + "anomaly_count")
     online, total, last_update, latest, anomalies = pipe.execute()
     return build_status(machine_id, bool(online), total, last_update, latest, anomalies)
+
+
+def read_summary(redis: Redis, machine_ids: Sequence[str]) -> dict[str, Any]:
+    """The live part of the dashboard summary; raises `RedisError` or `InvalidLiveStateError`."""
+    raw = redis.get("state:version")
+    prefix = f"v{version(raw.encode() if isinstance(raw, str) else raw)}:"
+    pipe = redis.pipeline(transaction=False)
+    pipe.get(prefix + "dashboard:total_events")
+    pipe.get(prefix + "dashboard:anomaly_count")
+    pipe.get(prefix + "dashboard:last_update")
+    for machine_id in machine_ids:
+        pipe.exists(f"{prefix}machine:{machine_id}:status")
+    total, anomalies, last_update, *online = pipe.execute()
+    last_ms = _count(last_update, "last_update")
+    return {
+        "total_events": _count(total, "total_events") or 0,
+        "anomaly_count": _count(anomalies, "dashboard anomaly_count") or 0,
+        "last_update": None if last_ms is None else _iso_ms(last_ms),
+        "machines": [
+            {"machine_id": m, "status": "online" if up else "offline"}
+            for m, up in zip(machine_ids, online, strict=True)
+        ],
+    }
 
 
 class Subscription(Protocol):

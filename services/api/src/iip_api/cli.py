@@ -32,10 +32,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="iip-api",
         description=(
-            "Serve the read-only API on 127.0.0.1: /api/health, "
-            "/api/machines/{machine_id}/status and the /api/stream SSE relay. Settings come "
-            "from MONGO_ROOT_USERNAME, MONGO_ROOT_PASSWORD, MONGO_PORT, MONGO_DATABASE and "
-            "REDIS_PORT; run with `uv run --env-file .env iip-api`."
+            "Serve the read-only API on 127.0.0.1: /api/health, /api/machines (readings, "
+            "status), /api/anomalies, /api/analytics/trends, /api/dashboard/summary and the "
+            "/api/stream SSE relay. Settings come from MONGO_ROOT_USERNAME, "
+            "MONGO_ROOT_PASSWORD, MONGO_PORT, MONGO_DATABASE, REDIS_PORT and IIP_MARTS_DIR; "
+            "run with `uv run --env-file .env iip-api`."
         ),
     )
     parser.add_argument("--port", type=_port, default=DEFAULT_PORT, help="default 8100")
@@ -55,6 +56,7 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
         st.make_async_redis(settings),
         st.make_mongo(settings),
         database=settings.mongo_database,
+        marts_dir=settings.marts_dir,
     )
     uvicorn.run(app, host=HOST, port=args.port, timeout_graceful_shutdown=SHUTDOWN_GRACE_S)
     return 0

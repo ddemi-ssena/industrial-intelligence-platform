@@ -78,13 +78,53 @@ def test_a_failure_becomes_one_row_with_its_source_flattened(failure: Callable[.
     assert row["source_row"] == 2
     assert row["source_failure"] == "Air leak"
     assert row["source_report"] == "Maintenance on 8Jun at 16:00"
+    assert all(row[name] is None for name in raw.ANOMALY_ONLY)
+    pa.Table.from_pylist([row], schema=raw.EVENTS_SCHEMA)
+
+
+def test_an_anomaly_becomes_one_row_without_its_sensors(anomaly: Callable[..., Doc]) -> None:
+    doc = anomaly("2020-04-18 10:00:05", score=0.81, version="2")
+    row = raw.event_row(doc)
+    assert list(row) == raw.EVENTS_SCHEMA.names
+    assert row["_id"] == doc["_id"] == f"anomaly:{doc['event_id']}"
+    assert (row["event_type"], row["event_id"]) == ("anomaly", doc["event_id"])
+    assert row["timestamp"] == datetime(2020, 4, 18, 10, 0, 5, tzinfo=UTC)
+    assert (row["score"], row["model_name"], row["model_version"]) == (
+        0.81,
+        "iip_anomaly_detector",
+        "2",
+    )
+    assert all(row[name] is None for name in raw.FAILURE_ONLY)
     pa.Table.from_pylist([row], schema=raw.EVENTS_SCHEMA)
 
 
 @pytest.mark.parametrize(
     ("change", "message"),
     [
-        (lambda d: d.update(event_type="anomaly"), "unknown event_type 'anomaly'"),
+        (lambda d: _drop(d, "sensor_data"), "missing field(s) sensor_data"),
+        (lambda d: d.update(start=d["timestamp"]), "unexpected field(s) start"),
+        (lambda d: d.update(score=float("nan")), "score is not a finite double"),
+        (lambda d: d.update(score=1), "score is not a finite double"),
+        (lambda d: d.update(model_version=" "), "must not be blank"),
+        (lambda d: d.update(model_name=None), "model_name is not a string"),
+        (lambda d: d.update(sensor_data=[1]), "sensor_data is not an object"),
+        (lambda d: d.update(event_id=7), "event_id is not a string"),
+    ],
+)
+def test_an_anomaly_with_the_wrong_shape_names_its_id(
+    change: Callable[[Doc], object], message: str, anomaly: Callable[..., Doc]
+) -> None:
+    doc = anomaly()
+    change(doc)
+    with pytest.raises(raw.RawShapeError, match=doc["_id"]) as caught:
+        raw.event_row(doc)
+    assert message in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (lambda d: d.update(event_type="status"), "unknown event_type 'status'"),
         (lambda d: _drop(d, "event_type"), "missing field(s) _id or event_type"),
         (lambda d: _drop(d, "end"), "missing field(s) end"),
         (lambda d: d.update(note="x"), "unexpected field(s) note"),

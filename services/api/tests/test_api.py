@@ -1,6 +1,7 @@
 """Unit tests of the settings, `/api/health` and `/api/machines/{id}/status`, with fake clients."""
 
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -119,6 +120,11 @@ def test_settings_read_the_env_and_hide_the_password() -> None:
     settings = st.settings_from_env({**ENV, "REDIS_PORT": "6380", "MONGO_DATABASE": "x"})
     assert (settings.redis_port, settings.mongo_port, settings.mongo_database) == (6380, 27017, "x")
     assert SECRET not in repr(settings)
+
+
+def test_the_marts_folder_defaults_to_the_warehouse_and_follows_iip_marts_dir() -> None:
+    assert st.settings_from_env(ENV).marts_dir == Path("warehouse/marts")
+    assert st.settings_from_env({**ENV, "IIP_MARTS_DIR": "/tmp/m"}).marts_dir == Path("/tmp/m")
 
 
 @pytest.mark.parametrize(

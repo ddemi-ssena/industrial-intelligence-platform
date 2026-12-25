@@ -185,10 +185,15 @@ not a cleaned one:
   No row order is promised.
 - **`machine_events.parquet`** has one row per document.
   - Required: `_id`, `machine_id`, `event_type` and `timestamp`.
+  - `event_type` is `failure` (the documented intervals, `iip-load-events`) or `anomaly` (the
+    scorer, [scorer.md](scorer.md)). Any other type, or a document with a field its type does not
+    have, fails the extract.
   - Nullable, filled for failures: `start`, `end`, `failure_type` and `severity`, plus the
     flattened `source` fields: `source_file`, `source_row`, `source_nr`, `source_failure`,
     `source_severity` and `source_report`.
-  - Feature 19 extends this schema for anomaly events.
+  - Nullable, filled for anomalies: `event_id` (the scored reading), `score` (float64, finite),
+    `model_name` and `model_version`. The anomaly's `sensor_data` is checked but not extracted;
+    the readings snapshot has the values.
 - **`_manifest.json`** is written last:
 
   ```json
@@ -267,6 +272,7 @@ Every column is described in `dbt/models/*/schema.yml`.
 | `dim_machine` | external | one row per machine | machines seen in the readings |
 | `fct_sensor_readings` | external | one row per logical reading | the canonical copy, with its UTC day |
 | `fct_machine_health` | external | one row per machine and UTC day with readings | daily operating facts |
+| `fct_anomaly_events` | external | one row per anomaly record | the scorer's anomalies |
 
 - **`stg_sensor_readings`** keeps the canonical copy per `event_id`
   ([ADR-0002](adr/0002-idempotent-timeseries-persistence.md)).
@@ -280,7 +286,9 @@ Every column is described in `dbt/models/*/schema.yml`.
 - **`stg_machine_events`**
   - Columns: `machine_event_id` (the `_id`), `machine_id`, `event_type`, `event_at`, `start_at`
     and `end_at` (timestamptz, nullable), `failure_type`, `severity`, and `source_file`,
-    `source_row`, `source_nr`, `source_failure`, `source_severity` and `source_report`.
+    `source_row`, `source_nr`, `source_failure`, `source_severity` and `source_report`, then
+    `event_id`, `score` (double), `model_name` and `model_version` for anomalies.
+  - `event_type` is tested to be `failure` or `anomaly`.
 - **`int_sensor_measurements`** has `event_id`, `machine_id`, `reading_at`, `reading_date`,
   `sensor`, `sensor_kind` (`analog` or `digital`) and `value`.
   - `value` is a double; digital values are 0.0 or 1.0.
@@ -300,9 +308,11 @@ Every column is described in `dbt/models/*/schema.yml`.
 
 The marts use dbt-duckdb's `external` materialization: each is written to
 `<IIP_MARTS_DIR or warehouse/marts>/<model>.parquet` (`external_root` in `dbt/profiles.yml`), and
-its DuckDB relation is a view over that file. These files are the exports the API will read
-(ADR-0001: DuckDB has one writer). A rebuild overwrites them in place; how a concurrent reader
-sees a replacement is left to the API features (20-21). Empty marts are written as empty files
+its DuckDB relation is a view over that file. These files are the exports the API reads
+(ADR-0001: DuckDB has one writer; [api.md](api.md#get-apianalyticstrends)). A rebuild overwrites
+them in place; a request that reads a half-written file gets 503 `analytics unavailable`, and a
+later one succeeds once the build has finished. dbt does not create the marts folder: the repository has
+`warehouse/marts/.gitkeep`, and a scratch `IIP_MARTS_DIR` must exist before the build. Empty marts are written as empty files
 that keep their schema.
 
 - **`dim_date`**: `date_day`, `year`, `month`, `day`, `iso_day_of_week` (1 = Monday .. 7) and
@@ -316,14 +326,21 @@ that keep their schema.
 - **`fct_machine_health`**: per machine and UTC day with readings: `day_reading_count`,
   `first_reading_at`, `last_reading_at`, `max_gap_seconds` (largest gap between consecutive
   readings within the day, null with one reading), `failure_overlap_count` and
-  `in_failure_window`, `avg_oil_temperature`, `avg_motor_current`, `avg_reservoirs` and
+  `in_failure_window`, `anomaly_count` (anomaly records that day, 0 when none),
+  `avg_oil_temperature`, `avg_motor_current`, `avg_reservoirs` and
   `comp_on_ratio`.
   - A failure interval overlaps a day when it starts before the next UTC midnight and ends at or
     after this one. Intervals without both ends are not counted.
   - **There are no health levels** (healthy, warning, failing). They are still undefined; the
     dashboard features (22-23) decide them.
-- **`fct_anomaly_events`** is not built yet: no anomaly data exists until the scorer (feature
-  19), and the extract does not read anomalies. A later feature adds it.
+- **`fct_anomaly_events`**: `anomaly_id` (the record's `_id`), `event_id` (the scored reading),
+  `machine_id`, `anomaly_at` (the reading time), `anomaly_date` (its UTC day), `score`,
+  `model_name`, `model_version` and `in_failure_window` (the reading time lies within a
+  documented failure interval of the machine, both ends inclusive).
+  - `warn_anomaly_reading_not_in_snapshot` warns when an anomaly's `event_id` is not in
+    `fct_sensor_readings`. The two collections are extracted one after the other, so a reading
+    the processor wrote between them can be missing from the snapshot. It does not fail the
+    build.
 
 ### Data quality tests
 
@@ -336,8 +353,8 @@ are used, so the build needs no `dbt deps` and no network.
   `unique_combination`.
 - **Range:** the analog sensors are `in_range` of the `analog_bounds` var in `dbt_project.yml`,
   inclusive, equal to `iip_core.processing.ANALOG_BOUNDS` (a pytest keeps them equal). Digital
-  sensors accept 0 and 1. Ratios are within 0..1, counts at least 1, and gaps and overlap counts
-  at least 0.
+  sensors accept 0 and 1. Ratios are within 0..1, counts at least 1, and gaps, overlap counts and
+  anomaly counts at least 0.
 - **Count** (singular tests that return the mismatch):
   - `fct_sensor_readings` rows equal the distinct `event_id`s in the raw file;
   - `int_sensor_measurements` rows equal the readings × 15;
@@ -359,18 +376,19 @@ to MongoDB or Redis. In Airflow, `quality_gate` turns that result into a failed 
 
 ### Snapshot counts
 
-The 2026-12-22 snapshot gives these counts (`Done. PASS=86 WARN=0 ERROR=0`):
+The 2026-12-25 snapshot gives these counts (`Done. PASS=90 WARN=0 ERROR=0`):
 
 | model | rows |
 |---|---|
-| `stg_sensor_readings` | 73,456 |
-| `stg_machine_events` | 4 |
-| `int_sensor_measurements` | 1,101,840 |
-| `int_machine_daily_metrics` | 270 (18 UTC days × 15 sensors) |
-| `dim_date` | 125 (2020-02-01 to 2020-06-04) |
+| `stg_sensor_readings` | 74,909 |
+| `stg_machine_events` | 1,302 (4 failures, 1,298 anomalies) |
+| `int_sensor_measurements` | 1,123,635 |
+| `int_machine_daily_metrics` | 285 (19 UTC days × 15 sensors) |
+| `dim_date` | 126 (2020-02-01 to 2020-06-05) |
 | `dim_machine` | 1 |
-| `fct_sensor_readings` | 73,456 |
-| `fct_machine_health` | 18 (no reading day overlaps a documented failure) |
+| `fct_sensor_readings` | 74,909 |
+| `fct_machine_health` | 19 (1 reading day overlaps a documented failure) |
+| `fct_anomaly_events` | 1,298 (435 within a failure interval), equal to the `machine_events` anomaly count |
 
 The build takes a few seconds.
 

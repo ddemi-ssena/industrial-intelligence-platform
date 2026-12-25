@@ -158,10 +158,11 @@ models:
                 quote: false
 
   - name: stg_machine_events
-    description: One row per machine_events document, renamed and typed. Only failure records so far.
+    description: >
+      One row per machine_events document, renamed and typed: failure intervals and anomalies.
     columns:
       - name: machine_event_id
-        description: The document _id, e.g. failure:<machine_id>:<row>.
+        description: The document _id, failure:<machine_id>:<row> or anomaly:<event_id>.
         data_tests:
           - not_null
           - unique
@@ -170,14 +171,16 @@ models:
         data_tests:
           - not_null
       - name: event_type
-        description: failure (anomaly events arrive with feature 19).
+        description: failure or anomaly.
         data_tests:
           - not_null
           - accepted_values:
               arguments:
-                values: [failure]
+                values: [failure, anomaly]
       - name: event_at
-        description: Event time, timestamptz in UTC; equal to start_at for failures.
+        description: >
+          Event time, timestamptz in UTC; equal to start_at for failures, the scored reading's
+          time for anomalies.
       - name: start_at
         description: Failure interval start, timestamptz in UTC; null for event types without one.
       - name: end_at
@@ -198,3 +201,11 @@ models:
         description: The file's severity text, as written.
       - name: source_report
         description: The file's maintenance report, verbatim.
+      - name: event_id
+        description: Anomalies only; the scored reading's event_id.
+      - name: score
+        description: Anomalies only; the model's score, higher is more anomalous.
+      - name: model_name
+        description: Anomalies only; the registered model that flagged the reading.
+      - name: model_version
+        description: Anomalies only; the model version that first flagged the reading.

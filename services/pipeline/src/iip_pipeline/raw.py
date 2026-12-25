@@ -49,6 +49,10 @@ EVENTS_SCHEMA: Final = pa.schema(
         pa.field("source_failure", pa.string()),
         pa.field("source_severity", pa.string()),
         pa.field("source_report", pa.string()),
+        pa.field("event_id", pa.string()),
+        pa.field("score", pa.float64()),
+        pa.field("model_name", pa.string()),
+        pa.field("model_version", pa.string()),
     ]
 )
 
@@ -66,6 +70,16 @@ FAILURE_FIELDS: Final = frozenset(
 FAILURE_SOURCE_FIELDS: Final = frozenset(
     {"file", "row", "source_nr", "failure", "severity", "report"}
 )
+ANOMALY: Final = "anomaly"
+ANOMALY_FIELDS: Final = frozenset(
+    {"_id", "machine_id", "event_type", "timestamp", "event_id", "score", "model_name"}
+    | {"model_version", "sensor_data"}
+)
+FAILURE_ONLY: Final = (
+    "start", "end", "failure_type", "severity", "source_file", "source_row", "source_nr",
+    "source_failure", "source_severity", "source_report",
+)  # fmt: skip
+ANOMALY_ONLY: Final = ("event_id", "score", "model_name", "model_version")
 
 
 class RawShapeError(ValueError):
@@ -147,12 +161,48 @@ def reading_row(doc: Mapping[str, Any]) -> Row:
 
 
 def event_row(doc: Mapping[str, Any]) -> Row:
-    """One `machine_events` document as an `EVENTS_SCHEMA` row. Only failures exist so far."""
+    """One `machine_events` document as an `EVENTS_SCHEMA` row: a failure interval or an
+    anomaly. The columns of the other type are null."""
     if "_id" not in doc or "event_type" not in doc:
         raise _fail(doc, "missing field(s) _id or event_type")
     event_type = _str(doc, doc["event_type"], "event_type")
-    if event_type != FAILURE:
-        raise _fail(doc, f"unknown event_type {event_type!r}")
+    if event_type == FAILURE:
+        return {**_failure_row(doc), **dict.fromkeys(ANOMALY_ONLY)}
+    if event_type == ANOMALY:
+        return _anomaly_row(doc)
+    raise _fail(doc, f"unknown event_type {event_type!r}")
+
+
+def _anomaly_row(doc: Mapping[str, Any]) -> Row:
+    """The scorer's record (iip_core.anomalies.anomaly_document); `sensor_data` is checked but
+    not copied: the reading is joined on `event_id`."""
+    _exact_keys(doc, doc, ANOMALY_FIELDS, "")
+    score = doc["score"]
+    if not isinstance(score, float) or not math.isfinite(score):
+        raise _fail(doc, "score is not a finite double")
+    if not isinstance(doc["sensor_data"], Mapping):
+        raise _fail(doc, "sensor_data is not an object")
+    model_name = _str(doc, doc["model_name"], "model_name")
+    model_version = _str(doc, doc["model_version"], "model_version")
+    if not model_name.strip() or not model_version.strip():
+        raise _fail(doc, "model_name and model_version must not be blank")
+    row: Row = {
+        "_id": _id(doc),
+        "machine_id": _str(doc, doc["machine_id"], "machine_id"),
+        "event_type": ANOMALY,
+        "timestamp": _date(doc, doc["timestamp"], "timestamp"),
+    }
+    row.update(dict.fromkeys(FAILURE_ONLY))
+    row.update(
+        event_id=_str(doc, doc["event_id"], "event_id"),
+        score=score,
+        model_name=model_name,
+        model_version=model_version,
+    )
+    return row
+
+
+def _failure_row(doc: Mapping[str, Any]) -> Row:
     _exact_keys(doc, doc, FAILURE_FIELDS, "")
     source = doc["source"]
     if not isinstance(source, Mapping):
@@ -161,7 +211,7 @@ def event_row(doc: Mapping[str, Any]) -> Row:
     return {
         "_id": _id(doc),
         "machine_id": _str(doc, doc["machine_id"], "machine_id"),
-        "event_type": event_type,
+        "event_type": FAILURE,
         "timestamp": _date(doc, doc["timestamp"], "timestamp"),
         "start": _date(doc, doc["start"], "start"),
         "end": _date(doc, doc["end"], "end"),

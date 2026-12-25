@@ -6,6 +6,7 @@ health. The password never appears in `repr`, a log line or a command line.
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Final
 
 from pymongo import MongoClient
@@ -20,6 +21,7 @@ MONGO_HOST: Final = "localhost"
 DEFAULT_REDIS_PORT: Final = 6379
 DEFAULT_MONGO_PORT: Final = 27017
 DEFAULT_DATABASE: Final = "iip"
+DEFAULT_MARTS_DIR: Final = Path("warehouse/marts")  # like dbt: relative to the repository root
 TIMEOUT_S: Final = 2.0  # a dead dependency must not hang a request or the health check
 CLIENT_NAME: Final = "iip-api"  # never "iip-processor": the rebuild refuses while that is connected
 RUN_HINT: Final = "copy .env.example to .env and run `uv run --env-file .env iip-api`"
@@ -33,12 +35,13 @@ class Settings:
     mongo_port: int
     mongo_database: str
     redis_db: int = 0  # live tests use database 15
+    marts_dir: Path = DEFAULT_MARTS_DIR
 
     def __repr__(self) -> str:  # never show the password, even in a traceback
         return (
             f"Settings(redis_port={self.redis_port}, redis_db={self.redis_db}, "
             f"mongo_username={self.mongo_username!r}, mongo_port={self.mongo_port}, "
-            f"mongo_database={self.mongo_database!r})"
+            f"mongo_database={self.mongo_database!r}, marts_dir={str(self.marts_dir)!r})"
         )
 
 
@@ -60,6 +63,7 @@ def settings_from_env(env: Mapping[str, str]) -> Settings:
         mongo_password=env["MONGO_ROOT_PASSWORD"],
         mongo_port=_port(env, "MONGO_PORT", DEFAULT_MONGO_PORT),
         mongo_database=env.get("MONGO_DATABASE") or DEFAULT_DATABASE,
+        marts_dir=Path(env.get("IIP_MARTS_DIR") or DEFAULT_MARTS_DIR),
     )
 
 

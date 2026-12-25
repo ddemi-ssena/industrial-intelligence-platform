@@ -49,15 +49,16 @@ def test_a_snapshot_keeps_every_physical_copy(
     tmp_path: Path,
     reading: Callable[..., Doc],
     failure: Callable[..., Doc],
+    anomaly: Callable[..., Doc],
 ) -> None:
     docs = [reading(second=s) for s in (0, 10, 20)]
     copy = {**docs[1], "token": 2}
     del copy["_id"]
     db[ex.READINGS].insert_many([*docs, copy])
-    db[ex.EVENTS].insert_many([failure(row=1), failure(row=2)])
+    db[ex.EVENTS].insert_many([failure(row=1), failure(row=2), anomaly("2020-04-18 10:00:01")])
 
     assert ex.extract(db, ex.READINGS, tmp_path, batch_size=2) == 4
-    assert ex.extract(db, ex.EVENTS, tmp_path) == 2
+    assert ex.extract(db, ex.EVENTS, tmp_path) == 3
 
     readings = pq.read_table(tmp_path / "sensor_readings.parquet").to_pylist()
     assert sorted(r["event_id"] for r in readings) == sorted(
@@ -70,8 +71,10 @@ def test_a_snapshot_keeps_every_physical_copy(
 
     events = pq.read_table(tmp_path / "machine_events.parquet").to_pylist()
     assert sorted(e["_id"] for e in events) == sorted(
-        [failure(row=1)["_id"], failure(row=2)["_id"]]
+        [failure(row=1)["_id"], failure(row=2)["_id"], anomaly("2020-04-18 10:00:01")["_id"]]
     )
+    [stored] = [e for e in events if e["event_type"] == "anomaly"]
+    assert (stored["score"], stored["model_version"], stored["start"]) == (0.75, "1", None)
 
 
 def test_a_rerun_replaces_the_snapshot(

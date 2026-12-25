@@ -1,11 +1,13 @@
 """The FastAPI app: `/api/health`, the machine list, details, stored readings and live status
-under `/api/machines`, `/api/anomalies`, and the `/api/stream` SSE relay (docs/api.md). Clients
-are injected so tests can pass fakes; the app only reads."""
+under `/api/machines`, `/api/anomalies`, the dashboard summary and daily trends from the mart
+exports, and the `/api/stream` SSE relay (docs/api.md). Clients are injected so tests can pass
+fakes; the app only reads."""
 
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import date, datetime
+from pathlib import Path
 from typing import Annotated, Any, Literal
 
 from fastapi import FastAPI, HTTPException, Query, Response
@@ -19,14 +21,17 @@ from redis import Redis
 from redis.asyncio import Redis as AsyncRedis
 from redis.exceptions import RedisError
 
-from iip_api import __version__, anomalies, history, live
-from iip_api.settings import DEFAULT_DATABASE
+from iip_api import __version__, anomalies, history, live, marts
+from iip_api.settings import DEFAULT_DATABASE, DEFAULT_MARTS_DIR
 
 UNAVAILABLE = "live state unavailable"
 INVALID = "live state is invalid; run iip-live-state"
 HISTORY_UNAVAILABLE = "history unavailable"
 HISTORY_INVALID = "stored readings are invalid; run iip-reconcile"
 ANOMALIES_INVALID = "stored anomalies are invalid"
+MARTS_MISSING = "analytics not built; run the ELT chain"
+MARTS_UNAVAILABLE = "analytics unavailable"
+DATE_PATTERN = r"^\d{4}-\d{2}-\d{2}$"
 WIRE_PATTERN = r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$"
 MAX_LIMIT = 1000
 
@@ -95,6 +100,54 @@ class AnomalyPage(BaseModel):
     next_cursor: str | None
 
 
+class TrendDay(BaseModel):
+    machine_id: str
+    date: str
+    reading_count: int
+    first_reading: str | None
+    last_reading: str | None
+    max_gap_seconds: float | None
+    in_failure_window: bool
+    anomaly_count: int
+    avg_oil_temperature: float | None
+    avg_motor_current: float | None
+    avg_reservoirs: float | None
+    comp_on_ratio: float | None
+
+
+class Trends(BaseModel):
+    items: list[TrendDay]
+    updated_at: str
+
+
+class MachineLive(BaseModel):
+    machine_id: str
+    status: Literal["online", "offline"]
+
+
+class LiveSummary(BaseModel):
+    total_events: int
+    anomaly_count: int
+    last_update: str | None
+    machines: list[MachineLive]
+
+
+class HistorySummary(BaseModel):
+    reading_count: int
+    anomaly_count: int
+    failure_event_count: int
+    day_count: int
+    first_reading: str | None
+    last_reading: str | None
+    updated_at: str
+
+
+class Summary(BaseModel):
+    live: LiveSummary | None
+    history: HistorySummary | None
+    errors: dict[Literal["live", "history"], str]
+
+
 class MachineStatus(BaseModel):
     machine_id: str
     status: Literal["online", "offline"]
@@ -109,6 +162,7 @@ def create_app(
     async_redis: AsyncRedis,
     mongo: MongoClient[dict[str, Any]],
     database: str = DEFAULT_DATABASE,
+    marts_dir: Path = DEFAULT_MARTS_DIR,
     channel: str = live.CHANNEL,
     keepalive_s: float = live.KEEPALIVE_S,
 ) -> FastAPI:
@@ -154,6 +208,25 @@ def create_app(
         except anomalies.InvalidAnomalyError as exc:
             log.warning("%s: %s", what, exc)
             raise HTTPException(503, ANOMALIES_INVALID) from exc
+
+    def from_marts(what: str, read: Any) -> Any:
+        """The mart read, or `HTTPException` 503 naming why it failed."""
+        try:
+            return read()
+        except marts.MartMissingError as exc:
+            log.warning("%s: mart %s missing", what, exc)
+            raise HTTPException(503, MARTS_MISSING) from exc
+        except marts.MartUnavailableError as exc:
+            log.warning("%s: mart %s", what, exc)
+            raise HTTPException(503, MARTS_UNAVAILABLE) from exc
+
+    def day(name: str, text: str | None) -> date | None:
+        if text is None:
+            return None
+        try:
+            return date.fromisoformat(text)
+        except ValueError as exc:
+            raise HTTPException(422, f"{name} is not a valid date: {text}") from exc
 
     def window(start: str | None, end: str | None) -> tuple[datetime | None, datetime | None]:
         lower, upper = timestamp("start", start), timestamp("end", end)
@@ -286,6 +359,56 @@ def create_app(
             "items": page.items,
             "next_cursor": page.next_cursor,
         }
+
+    @app.get(
+        "/api/analytics/trends",
+        response_model=Trends,
+        responses={
+            404: {"description": "Unknown machine"},
+            422: {"description": "Invalid query parameters"},
+            503: {"description": f"{MARTS_MISSING}, or {MARTS_UNAVAILABLE}"},
+        },
+    )
+    def analytics_trends(
+        machine_id: str | None = None,
+        start: Annotated[str | None, Query(pattern=DATE_PATTERN)] = None,
+        end: Annotated[str | None, Query(pattern=DATE_PATTERN)] = None,
+    ) -> dict[str, Any]:
+        if machine_id is not None:
+            registered(machine_id)
+        first, last = day("start", start), day("end", end)
+        if first is not None and last is not None and first > last:
+            raise HTTPException(422, "start must not be after end")
+        result: dict[str, Any] = from_marts(
+            "trends", lambda: marts.trends(marts_dir, machine_id, first, last)
+        )
+        return result
+
+    @app.get(
+        "/api/dashboard/summary",
+        response_model=Summary,
+        responses={503: {"description": "Neither the live state nor the marts can be read"}},
+    )
+    def dashboard_summary(response: Response) -> dict[str, Any]:
+        errors: dict[str, str] = {}
+        live_part: dict[str, Any] | None = None
+        history_part: dict[str, Any] | None = None
+        ids = [m.machine_id for m in machines.MACHINES]
+        try:
+            live_part = live.read_summary(redis, ids)
+        except RedisError as exc:
+            log.warning("summary: Redis %s", type(exc).__name__)
+            errors["live"] = UNAVAILABLE
+        except live.InvalidLiveStateError as exc:
+            log.warning("summary: %s", exc)
+            errors["live"] = INVALID
+        try:
+            history_part = from_marts("summary", lambda: marts.history(marts_dir))
+        except HTTPException as exc:
+            errors["history"] = str(exc.detail)
+        if live_part is None and history_part is None:
+            response.status_code = 503
+        return {"live": live_part, "history": history_part, "errors": errors}
 
     @app.get(
         "/api/machines/{machine_id}/status",

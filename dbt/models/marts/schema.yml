@@ -151,6 +151,13 @@ models:
                 min_value: 0
       - name: in_failure_window
         description: True when failure_overlap_count is above 0.
+      - name: anomaly_count
+        description: Anomalies of the machine on that UTC day (fct_anomaly_events); 0 when none.
+        data_tests:
+          - not_null
+          - in_range:
+              arguments:
+                min_value: 0
       - name: avg_oil_temperature
         description: Daily mean oil temperature, °C.
       - name: avg_motor_current
@@ -164,3 +171,55 @@ models:
               arguments:
                 min_value: 0
                 max_value: 1
+
+  - name: fct_anomaly_events
+    description: >
+      One row per anomaly record the online scorer wrote. The scored reading's sensor values are
+      in fct_sensor_readings (join on event_id).
+    columns:
+      - name: anomaly_id
+        description: The record _id, anomaly:<event_id>.
+        data_tests:
+          - not_null
+          - unique
+      - name: event_id
+        description: >
+          The scored reading. The readings snapshot is taken before the events snapshot, so a
+          reading scored in between can be missing from fct_sensor_readings; that only warns.
+        data_tests:
+          - not_null
+          - relationships:
+              name: warn_anomaly_reading_not_in_snapshot
+              arguments:
+                to: ref('fct_sensor_readings')
+                field: event_id
+              config:
+                severity: warn
+      - name: machine_id
+        description: Machine.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_machine')
+                field: machine_id
+      - name: anomaly_at
+        description: The scored reading's time, timestamptz in UTC.
+        data_tests:
+          - not_null
+      - name: anomaly_date
+        description: UTC calendar day of anomaly_at.
+        data_tests:
+          - not_null
+      - name: score
+        description: The model's score, higher is more anomalous; not comparable across versions.
+        data_tests:
+          - not_null
+      - name: model_name
+        description: The registered model that flagged the reading.
+      - name: model_version
+        description: The version that first flagged the reading.
+      - name: in_failure_window
+        description: True when a failure interval of the same machine contains anomaly_at.
+        data_tests:
+          - not_null

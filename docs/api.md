@@ -2,7 +2,8 @@
 
 The FastAPI service in `services/api` serves the machines, their stored readings and anomalies, and
 the live state to the dashboard. It only reads: MongoDB `sensor_readings` and `machine_events` for
-history ([mongodb.md](mongodb.md)) and Redis for the live state ([redis.md](redis.md)). Every endpoint is `GET`. FastAPI serves the OpenAPI schema at `/openapi.json` and the interactive docs
+history ([mongodb.md](mongodb.md)), Redis for the live state ([redis.md](redis.md)), and the
+mart Parquet exports for analytics ([pipeline.md](pipeline.md)); it never opens DuckDB (ADR-0001). Every endpoint is `GET`. FastAPI serves the OpenAPI schema at `/openapi.json` and the interactive docs
 at `/docs`.
 
 ## Running it
@@ -21,7 +22,8 @@ cd frontend && npm run dev                  # dashboard on http://localhost:5173
 - **Address:** it binds to `127.0.0.1` only. There is no auth and no CORS, because the Vite dev
   and preview servers proxy `/api`, so the dashboard is same-origin.
 - **Settings:** `MONGO_ROOT_USERNAME` and `MONGO_ROOT_PASSWORD` are required. `MONGO_PORT`,
-  `MONGO_DATABASE` and `REDIS_PORT` are optional. Invalid settings exit 1 with a hint. The
+  `MONGO_DATABASE`, `REDIS_PORT` and `IIP_MARTS_DIR` (the mart exports, default `warehouse/marts`)
+  are optional. Invalid settings exit 1 with a hint. The
   password never appears in a log line.
 - **Dependencies down:** the API starts even when Redis or MongoDB is down; `/api/health` then
   reports `degraded`. Each Redis and MongoDB call times out after about 2 s.
@@ -203,6 +205,107 @@ This is the live state of one machine, read from the current state version's key
 | 503 | `live state unavailable` | Redis cannot be reached |
 | 503 | `live state is invalid; run iip-live-state` | A value the processor could not have written: a bad `state:version`, a non-integer counter or a malformed reading hash |
 
+## `GET /api/analytics/trends`
+
+The daily rows of the `fct_machine_health` mart, read from `IIP_MARTS_DIR/fct_machine_health.parquet`
+([pipeline.md](pipeline.md)). They are as fresh as the last `iip_elt` run, not live.
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `machine_id` | every machine | a registered machine id |
+| `start` | no bound | first day, inclusive, `YYYY-MM-DD` (UTC) |
+| `end` | no bound | last day, inclusive, `YYYY-MM-DD` (UTC) |
+
+```json
+{
+  "items": [
+    {"machine_id": "METROPT_COMPRESSOR_01", "date": "2020-02-01", "reading_count": 1300,
+     "first_reading": "2020-02-01T00:00:00Z", "last_reading": "2020-02-01T03:49:27Z",
+     "max_gap_seconds": 902.0, "in_failure_window": false, "anomaly_count": 0,
+     "avg_oil_temperature": 51.65, "avg_motor_current": 1.16, "avg_reservoirs": 8.94,
+     "comp_on_ratio": 0.94}
+  ],
+  "updated_at": "2026-12-25T15:44:37Z"
+}
+```
+
+| Field | Mart column and meaning |
+|---|---|
+| `date` | `reading_date`: the UTC day |
+| `reading_count` | `day_reading_count`: readings that day |
+| `first_reading`, `last_reading` | `first_reading_at`, `last_reading_at` |
+| `max_gap_seconds` | the longest gap between consecutive readings that day; `null` with a single reading |
+| `in_failure_window` | the day overlaps a documented failure interval |
+| `anomaly_count` | anomaly records of the machine on that day (0 when none) |
+| `avg_oil_temperature`, `avg_motor_current`, `avg_reservoirs` | daily means of `Oil_temperature`, `Motor_current`, `Reservoirs` |
+| `comp_on_ratio` | share of readings with `COMP` = 1; `null` when there is none |
+| `updated_at` | modification time of `fct_machine_health.parquet` (UTC, seconds): when the marts were last built |
+
+Items are ordered by `date`, then `machine_id`. There is no paging: one row per machine and day is
+small. A range with no rows gives `"items": []`.
+
+| Status | `detail` | When |
+|---|---|---|
+| 404 | `unknown machine: <id>` | `machine_id` is not registered |
+| 422 | FastAPI's validation list | `start`/`end` not in the form `YYYY-MM-DD` |
+| 422 | `<name> is not a valid date: <value>` | an impossible date such as `2020-02-30` |
+| 422 | `start must not be after end` | |
+| 503 | `analytics not built; run the ELT chain` | `fct_machine_health.parquet` does not exist |
+| 503 | `analytics unavailable` | the file cannot be read: corrupt, half-written, or without a column above |
+
+## `GET /api/dashboard/summary`
+
+The dashboard header in one call: the live totals from Redis and the historical totals from the
+marts. Each part fails on its own; `errors` names a missing part.
+
+```json
+{
+  "live": {
+    "total_events": 74909,
+    "anomaly_count": 1298,
+    "last_update": "2026-12-25T14:18:50.192Z",
+    "machines": [{"machine_id": "METROPT_COMPRESSOR_01", "status": "offline"}]
+  },
+  "history": {
+    "reading_count": 74909,
+    "anomaly_count": 1298,
+    "failure_event_count": 4,
+    "day_count": 19,
+    "first_reading": "2020-02-01T00:00:00Z",
+    "last_reading": "2020-06-05T13:59:58Z",
+    "updated_at": "2026-12-25T15:44:37Z"
+  },
+  "errors": {}
+}
+```
+
+| Field | Source |
+|---|---|
+| `live.total_events` | `v<n>:dashboard:total_events`, or 0 when it is absent |
+| `live.anomaly_count` | `v<n>:dashboard:anomaly_count` (every machine), or 0 when it is absent |
+| `live.last_update` | `v<n>:dashboard:last_update` as UTC ISO-8601 with milliseconds, or `null` |
+| `live.machines` | every registered machine, `online` while its heartbeat key exists, otherwise `offline` |
+| `history.reading_count` | sum of `dim_machine.reading_count` |
+| `history.anomaly_count` | rows of `fct_anomaly_events` |
+| `history.failure_event_count` | sum of `dim_machine.failure_event_count` |
+| `history.day_count` | rows of `fct_machine_health` (one per machine and day with readings) |
+| `history.first_reading`, `history.last_reading` | earliest and latest reading over every machine, or `null` with no readings |
+| `history.updated_at` | as in the trends endpoint |
+| `errors` | `{}`, or `live` and/or `history` with the `detail` the part would have had on its own |
+
+The two `anomaly_count` values differ while the scorer has written anomalies since the last ELT
+run.
+
+| Status | When |
+|---|---|
+| 200 | at least one part was read; a missing part is `null`, with its reason in `errors` |
+| 503 | both parts are missing; the body has the same shape, with both `errors` |
+
+`errors.live` is `live state unavailable` (Redis cannot be reached) or `live state is invalid; run
+iip-live-state`. `errors.history` is `analytics not built; run the ELT chain` (a mart file does not
+exist) or `analytics unavailable` (a mart file cannot be read). Empty marts give zeros and `null`
+times, not an error.
+
 ## `GET /api/stream`
 
 This is a Server-Sent Events stream (`text/event-stream`, `Cache-Control: no-cache`) that relays
@@ -245,4 +348,5 @@ uv run --env-file .env pytest services/api      # plus live tests (core profile 
 The live tests use Redis database 15, a private pub/sub channel and a throwaway `iip_test_<hex>`
 MongoDB database with a `sensor_readings` time series and a `machine_events` collection, which they
 drop. They never touch Redis
-database 0, the real `live:events` channel, or the `iip` data.
+database 0, the real `live:events` channel, or the `iip` data. The analytics and summary tests
+write mart Parquet files into pytest's temporary folder; no test reads `warehouse/`.

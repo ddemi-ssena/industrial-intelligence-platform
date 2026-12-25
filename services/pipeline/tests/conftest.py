@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 from bson import ObjectId
 from iip_core import events as ev
+from iip_core.anomalies import anomaly_document
 from iip_core.machine_events import failure_event
 from iip_core.processing import reading_document
 
@@ -39,6 +40,15 @@ def failure(row: int = 1) -> Doc:
     )
 
 
+def anomaly(ts: str = "2020-04-18 10:00:00", score: float = 0.75, version: str = "1") -> Doc:
+    """A scorer anomaly record for the reading at source time `ts`, as
+    `iip_core.anomalies.anomaly_document` writes it."""
+    values: dict[str, object] = dict.fromkeys(ev.ANALOG_SENSORS, 2.25)
+    values.update(dict.fromkeys(ev.DIGITAL_SENSORS, 1.0))
+    event = ev.build_event(ts, values)
+    return dict(anomaly_document(event, score, "iip_anomaly_detector", version))
+
+
 Factory = Callable[..., Doc]
 
 
@@ -50,3 +60,8 @@ def reading_fixture() -> Factory:
 @pytest.fixture(name="failure", scope="session")
 def failure_fixture() -> Factory:
     return failure
+
+
+@pytest.fixture(name="anomaly", scope="session")
+def anomaly_fixture() -> Factory:
+    return anomaly

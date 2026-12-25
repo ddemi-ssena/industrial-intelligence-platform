@@ -57,6 +57,12 @@ failures as (
         and events.start_at < ((days.reading_date + 1)::timestamp at time zone 'UTC')
         and events.end_at >= (days.reading_date::timestamp at time zone 'UTC')
     group by 1, 2
+),
+
+anomalies as (
+    select machine_id, anomaly_date as reading_date, count(*) as anomaly_count
+    from {{ ref('fct_anomaly_events') }}
+    group by 1, 2
 )
 
 select
@@ -68,6 +74,7 @@ select
     days.max_gap_seconds::double as max_gap_seconds,
     failures.failure_overlap_count::bigint as failure_overlap_count,
     failures.failure_overlap_count > 0 as in_failure_window,
+    coalesce(anomalies.anomaly_count, 0)::bigint as anomaly_count,
     metrics.avg_oil_temperature,
     metrics.avg_motor_current,
     metrics.avg_reservoirs,
@@ -77,3 +84,5 @@ inner join failures
     on days.machine_id = failures.machine_id and days.reading_date = failures.reading_date
 left join metrics
     on days.machine_id = metrics.machine_id and days.reading_date = metrics.reading_date
+left join anomalies
+    on days.machine_id = anomalies.machine_id and days.reading_date = anomalies.reading_date
