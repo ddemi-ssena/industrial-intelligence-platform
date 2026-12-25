@@ -74,3 +74,15 @@ def test_a_redis_error_ends_the_stream_without_raising() -> None:
 
 def test_multiline_data_gets_one_data_field_per_line() -> None:
     assert live.sse_reading("a\nb") == "event: reading\ndata: a\ndata: b\n\n"
+
+
+def test_an_anomaly_message_becomes_an_anomaly_event() -> None:
+    data = b'{"anomaly_count":7,"anomaly_id":"anomaly:mp3-x","score":0.73}'
+    chunks = _run(_Subscription({"type": "message", "data": data}))
+    assert chunks == [f"event: anomaly\ndata: {data.decode()}\n\n"]
+
+
+def test_other_messages_stay_reading_events_verbatim() -> None:
+    texts = ['{"total_events": 1, "newer": true}', "not json", '["anomaly_id"]', '"anomaly_id"']
+    chunks = _run(_Subscription(*({"type": "message", "data": t.encode()} for t in texts)))
+    assert chunks == [f"event: reading\ndata: {t}\n\n" for t in texts]

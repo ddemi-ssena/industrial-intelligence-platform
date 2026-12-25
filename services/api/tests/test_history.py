@@ -101,7 +101,7 @@ class _Mongo:
 
     def __getitem__(self, name: str) -> dict[str, _Readings]:
         assert name == "iip"
-        return {history.READINGS: self.readings}
+        return {history.READINGS: self.readings, "machine_events": None}  # type: ignore[dict-item]
 
     def close(self) -> None: ...
 

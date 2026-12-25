@@ -6,14 +6,16 @@ throwaway `iip_test_<hex>` database whose `machine_events` validator is copied f
 `mongo-init` set up; Redis tests use database 15, which must be empty and is flushed afterwards.
 """
 
+import json
 import os
+import time
 import uuid
 from collections.abc import Iterator
 from typing import Any
 
 import pytest
 from iip_core import events as ev
-from iip_core.anomalies import anomaly_document
+from iip_core.anomalies import anomaly_document, anomaly_message
 from iip_processor import mongo_store as ms
 from iip_processor import redis_state as rs
 from iip_processor.loop import FatalError
@@ -94,12 +96,21 @@ def test_a_record_the_validator_rejects_is_fatal(db: Database[Doc]) -> None:
         MongoAnomalies(db[COLLECTION]).insert([bad])
 
 
+def _live(event: ev.SensorEvent) -> tuple[ev.SensorEvent, bytes]:
+    return event, anomaly_message(event, 0.75, "iip_anomaly_detector", "1")
+
+
+def _private() -> str:
+    """A channel no dashboard listens on: pub/sub is not scoped by Redis database."""
+    return f"iip_test:live:{uuid.uuid4().hex}"
+
+
 def test_counters_count_each_anomaly_once(redis: Redis) -> None:
-    counters = RedisCounters(redis)
-    assert counters.apply([E1, E2]) == 2
-    assert counters.apply([E1]) == 0
+    counters = RedisCounters(redis, _private())
+    assert counters.apply([_live(E1), _live(E2)]) == 2
+    assert counters.apply([_live(E1)]) == 0
     other = _event(3, "SIM_MACHINE_02")
-    assert counters.apply([other]) == 1
+    assert counters.apply([_live(other)]) == 1
     assert redis.get(f"v1:machine:{M}:anomaly_count") == b"2"
     assert redis.get("v1:machine:SIM_MACHINE_02:anomaly_count") == b"1"
     assert redis.get("v1:dashboard:anomaly_count") == b"3"
@@ -109,7 +120,7 @@ def test_counters_count_each_anomaly_once(redis: Redis) -> None:
 
 def test_counters_follow_the_state_version(redis: Redis) -> None:
     redis.set("state:version", "4")
-    assert RedisCounters(redis).apply([E1]) == 1
+    assert RedisCounters(redis, _private()).apply([_live(E1)]) == 1
     assert redis.get("v4:dashboard:anomaly_count") == b"1"
     assert redis.get("v1:dashboard:anomaly_count") is None
 
@@ -117,5 +128,28 @@ def test_counters_follow_the_state_version(redis: Redis) -> None:
 def test_an_invalid_state_version_is_fatal(redis: Redis) -> None:
     redis.set("state:version", "x")
     with pytest.raises(FatalError, match="state:version"):
-        RedisCounters(redis).apply([E1])
+        RedisCounters(redis, _private()).apply([_live(E1)])
     assert redis.get(f"applied:anomaly:{E1.event_id}") is None
+
+
+def test_a_new_anomaly_is_published_once_with_its_count(redis: Redis) -> None:
+    channel = _private()
+    pubsub = redis.pubsub(ignore_subscribe_messages=True)
+    pubsub.subscribe(channel)
+    try:
+        counters = RedisCounters(redis, channel)
+        redis.set(f"v1:machine:{M}:anomaly_count", 6)
+        assert counters.apply([_live(E1)]) == 1
+        assert counters.apply([_live(E1)]) == 0  # a repeat publishes nothing
+        messages = []
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            message = pubsub.get_message(timeout=0.1)
+            if message is not None:
+                messages.append(message["data"])
+        [data] = messages
+        expected = json.loads(_live(E1)[1])
+        assert json.loads(data) == {"anomaly_count": 7, **expected}
+        assert data == b'{"anomaly_count":7,' + _live(E1)[1][1:]  # the JSON bytes, unchanged
+    finally:
+        pubsub.close()

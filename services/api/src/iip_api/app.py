@@ -1,6 +1,6 @@
 """The FastAPI app: `/api/health`, the machine list, details, stored readings and live status
-under `/api/machines`, and the `/api/stream` SSE relay (docs/api.md). Clients are injected so tests
-can pass fakes; the app only reads."""
+under `/api/machines`, `/api/anomalies`, and the `/api/stream` SSE relay (docs/api.md). Clients
+are injected so tests can pass fakes; the app only reads."""
 
 import logging
 from collections.abc import AsyncIterator
@@ -19,13 +19,14 @@ from redis import Redis
 from redis.asyncio import Redis as AsyncRedis
 from redis.exceptions import RedisError
 
-from iip_api import __version__, history, live
+from iip_api import __version__, anomalies, history, live
 from iip_api.settings import DEFAULT_DATABASE
 
 UNAVAILABLE = "live state unavailable"
 INVALID = "live state is invalid; run iip-live-state"
 HISTORY_UNAVAILABLE = "history unavailable"
 HISTORY_INVALID = "stored readings are invalid; run iip-reconcile"
+ANOMALIES_INVALID = "stored anomalies are invalid"
 WIRE_PATTERN = r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$"
 MAX_LIMIT = 1000
 
@@ -76,6 +77,24 @@ class ReadingPage(BaseModel):
     next_cursor: str | None
 
 
+class Anomaly(BaseModel):
+    anomaly_id: str
+    event_id: str
+    machine_id: str
+    timestamp: str
+    score: float
+    model_name: str
+    model_version: str
+    sensors: dict[str, float | int]
+
+
+class AnomalyPage(BaseModel):
+    order: Literal["asc", "desc"]
+    limit: int
+    items: list[Anomaly]
+    next_cursor: str | None
+
+
 class MachineStatus(BaseModel):
     machine_id: str
     status: Literal["online", "offline"]
@@ -107,6 +126,7 @@ def create_app(
     )
 
     readings = mongo[database][history.READINGS]
+    events = mongo[database][anomalies.EVENTS]
 
     def registered(machine_id: str) -> machines.Machine:
         found = machines.machine(machine_id)
@@ -131,6 +151,15 @@ def create_app(
         except history.InvalidReadingError as exc:
             log.warning("%s: %s", what, exc)
             raise HTTPException(503, HISTORY_INVALID) from exc
+        except anomalies.InvalidAnomalyError as exc:
+            log.warning("%s: %s", what, exc)
+            raise HTTPException(503, ANOMALIES_INVALID) from exc
+
+    def window(start: str | None, end: str | None) -> tuple[datetime | None, datetime | None]:
+        lower, upper = timestamp("start", start), timestamp("end", end)
+        if lower is not None and upper is not None and lower > upper:
+            raise HTTPException(422, "start must not be after end")
+        return lower, upper
 
     def check(name: str, ping: Any) -> Check:
         try:
@@ -191,10 +220,8 @@ def create_app(
         cursor: Annotated[str | None, Query(pattern=WIRE_PATTERN)] = None,
     ) -> dict[str, Any]:
         registered(machine_id)
-        lower, upper = timestamp("start", start), timestamp("end", end)
+        lower, upper = window(start, end)
         after = timestamp("cursor", cursor)
-        if lower is not None and upper is not None and lower > upper:
-            raise HTTPException(422, "start must not be after end")
         page = from_mongo(
             "readings",
             lambda: history.read_page(
@@ -209,6 +236,51 @@ def create_app(
         )
         return {
             "machine_id": machine_id,
+            "order": order,
+            "limit": limit,
+            "items": page.items,
+            "next_cursor": page.next_cursor,
+        }
+
+    @app.get(
+        "/api/anomalies",
+        response_model=AnomalyPage,
+        responses={
+            404: {"description": "Unknown machine"},
+            422: {"description": "Invalid query parameters"},
+            503: {"description": HISTORY_UNAVAILABLE},
+        },
+    )
+    def anomaly_list(
+        machine_id: str | None = None,
+        start: Annotated[str | None, Query(pattern=WIRE_PATTERN)] = None,
+        end: Annotated[str | None, Query(pattern=WIRE_PATTERN)] = None,
+        min_score: Annotated[float | None, Query(allow_inf_nan=False)] = None,
+        order: history.Order = "desc",
+        limit: Annotated[int, Query(ge=1, le=MAX_LIMIT)] = 100,
+        cursor: str | None = None,
+    ) -> dict[str, Any]:
+        if machine_id is not None:
+            registered(machine_id)
+        lower, upper = window(start, end)
+        try:
+            after = None if cursor is None else anomalies.decode_cursor(cursor)
+        except anomalies.MalformedCursorError as exc:
+            raise HTTPException(422, "cursor is malformed") from exc
+        page = from_mongo(
+            "anomalies",
+            lambda: anomalies.read_page(
+                events,
+                order=order,
+                limit=limit,
+                machine_id=machine_id,
+                start=lower,
+                end=upper,
+                min_score=min_score,
+                cursor=after,
+            ),
+        )
+        return {
             "order": order,
             "limit": limit,
             "items": page.items,

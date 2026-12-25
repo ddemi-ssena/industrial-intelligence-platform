@@ -73,14 +73,19 @@ non-transactional pipeline, after the anomaly is stored in MongoDB:
    stops the scorer.
 2. It runs `SET applied:anomaly:<event_id> 1 NX EX 86400`. If the marker exists it returns 0
    and changes nothing, so retries and rescored batches never inflate a counter.
-3. It increments the machine's and the dashboard's `anomaly_count`, and returns 1.
+3. It increments the machine's and the dashboard's `anomaly_count`.
+4. It publishes the anomaly on `live:events` ([below](#liveevents-channel)) and returns 1.
 
-Like the apply script it has a `#!lua` shebang without `allow-oom`, so a full Redis rejects it
-before it runs. The scorer publishes nothing on `live:events`.
+The scorer passes the `sensor.anomalies` JSON to the script, which only puts the machine's new
+count in front of it, so Lua never re-encodes the floats. Like the apply script it has a `#!lua`
+shebang without `allow-oom`, so a full Redis rejects it before it runs.
 
 ## `live:events` channel
 
-Each newly applied event publishes one JSON object:
+The channel carries two kinds of JSON object. A subscriber tells them apart by the `anomaly_id`
+key, which only anomaly messages have.
+
+**Reading delta.** The processor publishes one per newly applied event:
 
 ```json
 {"total_events": 1201, "newer": true, "event_id": "mp3-...", "machine_id": "METROPT_COMPRESSOR_01",
@@ -91,8 +96,21 @@ Each newly applied event publishes one JSON object:
 - `newer` says whether `latest_reading` was replaced.
 - `sensors` holds the analog values as numbers, at full precision, and the digital values as `0`/`1`.
 
-Pub/sub is fire-and-forget. A subscriber that was offline misses deltas, and it reads the keys
-instead.
+**Anomaly.** The scorer publishes one per newly counted anomaly
+([anomaly counters](#anomaly-counters)):
+
+```json
+{"anomaly_count": 1298, "anomaly_id": "anomaly:mp3-...", "event_id": "mp3-...",
+ "machine_id": "METROPT_COMPRESSOR_01", "timestamp": "2020-06-05T10:00:00Z", "score": 0.73,
+ "model_name": "iip_anomaly_detector", "model_version": "1", "sensor_data": {"TP2": -0.012, "...": 0}}
+```
+
+- `anomaly_count` is the machine's `anomaly_count` after this increment.
+- The rest is byte for byte the `sensor.anomalies` value
+  ([event-schema.md](event-schema.md#anomaly-message)).
+
+Pub/sub is fire-and-forget. A subscriber that was offline misses messages, and it reads the keys,
+or `/api/anomalies`, instead.
 
 ## Failures
 

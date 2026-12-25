@@ -8,7 +8,7 @@ sensor.processed --> features (iip_core.features) --> champion model --> anomaly
                                                                            |
                       MongoDB machine_events  <--  1. insert-if-absent  <--+
                       Kafka sensor.anomalies  <--  2. publish, delivery confirmed
-                      Redis anomaly counters  <--  3. count once
+                      Redis counters, live    <--  3. count once, publish on live:events
                       offsets                 <--  4. commit
 ```
 
@@ -79,8 +79,9 @@ after a transient failure. A fatal failure stops the scorer without committing.
    anomalies the next run flags again; see the gap below. Message shape:
    [event-schema.md](event-schema.md#anomaly-message).
 3. **Redis:** one Lua script per anomaly sets `applied:anomaly:<event_id>` (24 h TTL) and, only
-   if the marker is new, increments the machine and dashboard `anomaly_count`
-   ([redis.md](redis.md#anomaly-counters)).
+   if the marker is new, increments the machine and dashboard `anomaly_count` and publishes the
+   anomaly on `live:events`, which the API relays as an SSE `anomaly` event
+   ([redis.md](redis.md#anomaly-counters)). A retry or a redelivery publishes nothing again.
 4. **Offsets** are committed last.
 
 A crash at any point repeats these steps harmlessly, apart from two cases the drift check finds

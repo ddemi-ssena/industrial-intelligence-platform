@@ -1,8 +1,8 @@
 # API
 
-The FastAPI service in `services/api` serves the machines, their stored readings and the live state
-to the dashboard. It only reads: MongoDB `sensor_readings` for history ([mongodb.md](mongodb.md))
-and Redis for the live state ([redis.md](redis.md)). Every endpoint is `GET`. FastAPI serves the OpenAPI schema at `/openapi.json` and the interactive docs
+The FastAPI service in `services/api` serves the machines, their stored readings and anomalies, and
+the live state to the dashboard. It only reads: MongoDB `sensor_readings` and `machine_events` for
+history ([mongodb.md](mongodb.md)) and Redis for the live state ([redis.md](redis.md)). Every endpoint is `GET`. FastAPI serves the OpenAPI schema at `/openapi.json` and the interactive docs
 at `/docs`.
 
 ## Running it
@@ -119,6 +119,55 @@ included; they are stored readings.
 
 The log names only the exception type, or the `event_id` of an invalid document.
 
+## `GET /api/anomalies`
+
+The anomaly records the scorer stored in `machine_events` ([scorer.md](scorer.md),
+[mongodb.md](mongodb.md#machine_events-regular-collection)), one page at a time. Failure records
+are not included.
+
+| Parameter | Default | Rule |
+|---|---|---|
+| `machine_id` | none (all machines) | a registered id; another is 404 |
+| `start`, `end` | none | `YYYY-MM-DDTHH:MM:SSZ`, inclusive, on the reading time; `start` after `end` is 422 |
+| `min_score` | none | a finite number; returns `score >= min_score` |
+| `order` | `desc` | `desc` (newest first) or `asc`, on the reading time, then `anomaly_id` |
+| `limit` | 100 | 1 to 1000 |
+| `cursor` | none | the previous page's `next_cursor`, passed back unchanged |
+
+```json
+{
+  "order": "desc",
+  "limit": 100,
+  "items": [
+    {"anomaly_id": "anomaly:mp3-...", "event_id": "mp3-...", "machine_id": "METROPT_COMPRESSOR_01",
+     "timestamp": "2020-06-05T10:00:00Z", "score": 0.73, "model_name": "iip_anomaly_detector",
+     "model_version": "1", "sensors": {"TP2": -0.012, "...": 0, "COMP": 1}}
+  ],
+  "next_cursor": "MjAyMC0wNi0wNVQxMDowMDowMFp8YW5vbWFseTpt..."
+}
+```
+
+- **Fields:** `sensors` holds the reading's 15 sensors as in the readings endpoint (stored as
+  `sensor_data`). `model_version` is the version that first flagged the reading.
+- **Scores:** higher is more anomalous, but scores from different model versions are not
+  comparable, so `min_score` is meaningful within one version.
+- **Paging:** two machines can have an anomaly at the same time, so pages are keyed on the
+  reading time and then `anomaly_id`. `next_cursor` encodes that pair; treat it as opaque. It is
+  `null` when no more anomalies match. Pass it back with the same filters and `order`.
+- **Cost:** with `machine_id`, the `machine_time_desc` index serves the query. Without it, MongoDB
+  sorts the matching anomaly records in memory; at this project's scale (one machine, tens of
+  thousands of anomalies at most) that is fine. A page reads at most `limit + 1` records.
+
+| Status | `detail` | When |
+|---|---|---|
+| 404 | `unknown machine: <id>` | the `machine_id` filter is not registered |
+| 422 | FastAPI's validation list | `limit` out of range, an unknown `order`, a `min_score` that is not a finite number, or `start`/`end` not in the form `YYYY-MM-DDTHH:MM:SSZ` |
+| 422 | `<name> is not a valid timestamp: <value>` | an impossible `start`/`end` date |
+| 422 | `start must not be after end` | |
+| 422 | `cursor is malformed` | the cursor was not produced by this endpoint |
+| 503 | `history unavailable` | MongoDB cannot be reached or times out |
+| 503 | `stored anomalies are invalid` | a record lacks a field of the anomaly schema or has the wrong type |
+
 ## `GET /api/machines/{machine_id}/status`
 
 This is the live state of one machine, read from the current state version's keys
@@ -165,17 +214,23 @@ the `live:events` channel ([redis.md](redis.md#liveevents-channel)).
 event: reading
 data: {"total_events": 1201, "newer": true, "event_id": "mp3-...", "machine_id": "...", "timestamp": "...", "sensors": {...}}
 
+event: anomaly
+data: {"anomaly_count": 1298, "anomaly_id": "anomaly:mp3-...", "event_id": "mp3-...", "score": 0.73, ...}
+
 : keepalive
 ```
 
-- **Events:** each published message becomes one `reading` event, and its JSON is sent verbatim.
-  A message that is not UTF-8 is skipped.
+- **Events:** each published message becomes one event, and its text is sent verbatim.
+  - A JSON object with an `anomaly_id` key (the scorer's anomaly message) is an `anomaly` event.
+  - Every other message, including text that is not JSON, is a `reading` event, as before.
+  - A message that is not UTF-8 is skipped.
+  - Both message shapes are in [redis.md](redis.md#liveevents-channel).
 - **Opening:** the stream starts with a `: connected` comment, so the response is under way at
   once. A proxy can hold the headers until the first body chunk; through the Vite dev proxy the
   browser otherwise saw the stream open only with the first keepalive.
 - **Keepalive:** a `: keepalive` comment is sent after 15 s without a message.
 - **No replay:** there are no event ids. Pub/sub is fire-and-forget, so a client that reconnects
-  fetches the status endpoint again to catch up. The dashboard does that on every (re)connect and
+  fetches the status endpoint (and `/api/anomalies`) again to catch up. The dashboard does that on every (re)connect and
   every 30 s.
 - **Ending:** the stream ends when Redis fails; the browser's `EventSource` then reconnects. If
   Redis is down when the stream opens, the response is 503 `live state unavailable`.
@@ -188,5 +243,6 @@ uv run --env-file .env pytest services/api      # plus live tests (core profile 
 ```
 
 The live tests use Redis database 15, a private pub/sub channel and a throwaway `iip_test_<hex>`
-MongoDB database with a `sensor_readings` time series, which they drop. They never touch Redis
+MongoDB database with a `sensor_readings` time series and a `machine_events` collection, which they
+drop. They never touch Redis
 database 0, the real `live:events` channel, or the `iip` data.

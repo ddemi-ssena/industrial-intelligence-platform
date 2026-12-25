@@ -39,6 +39,7 @@ class Harness:
     commits: list[Offsets] = field(default_factory=list)
     stored: dict[object, dict[str, object]] = field(default_factory=dict)
     counted: set[str] = field(default_factory=set)
+    applied: list[tuple[ev.SensorEvent, bytes]] = field(default_factory=list)
     scored_rows: list[int] = field(default_factory=list)
     store_errors: list[Exception] = field(default_factory=list)
     counter_errors: list[Exception] = field(default_factory=list)
@@ -78,11 +79,12 @@ class Harness:
         return len(new)
 
     # Counters
-    def apply(self, anomalies: Sequence[ev.SensorEvent]) -> int:
+    def apply(self, anomalies: Sequence[tuple[ev.SensorEvent, bytes]]) -> int:
         self.log.append("counters")
         if self.counter_errors:
             raise self.counter_errors.pop(0)
-        new = {a.event_id for a in anomalies} - self.counted
+        self.applied.extend(anomalies)
+        new = {event.event_id for event, _ in anomalies} - self.counted
         self.counted |= new
         return len(new)
 
@@ -129,6 +131,7 @@ def test_an_anomaly_is_stored_published_and_counted_before_the_commit() -> None:
     assert (topic, key) == (sl.TOPIC_ANOMALIES, MACHINE.encode())
     assert json.loads(value)["anomaly_id"] == f"anomaly:{flagged.event_id}"
     assert h.counted == {flagged.event_id}
+    assert h.applied == [(flagged, value)]  # the counters get the published JSON too
     assert h.commits == [{(sl.TOPIC_PROCESSED, 0): 3}]
     assert h.scored_rows == [3]
     assert (result.stats.scored, result.stats.anomalies, result.stats.stored) == (3, 1, 1)

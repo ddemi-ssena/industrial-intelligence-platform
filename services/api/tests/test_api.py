@@ -72,7 +72,8 @@ class _Mongo:
         self.admin = _Admin(error)
 
     def __getitem__(self, name: str) -> dict[str, None]:
-        return {"sensor_readings": None}  # the history endpoints are tested in test_history.py
+        # the history and anomaly endpoints are tested in test_history.py and test_api_anomalies.py
+        return {"sensor_readings": None, "machine_events": None}
 
     def close(self) -> None: ...
 

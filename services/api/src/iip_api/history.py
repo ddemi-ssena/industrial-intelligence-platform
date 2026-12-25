@@ -60,25 +60,35 @@ def item(doc: Mapping[str, Any]) -> dict[str, Any]:
     version = doc.get("processing_version")
     if not isinstance(version, str):
         raise InvalidReadingError(f"reading {event_id!r} has no processing_version")
-    sensors: dict[str, float | int] = {}
-    for name in ANALOG_SENSORS:
-        value = doc.get(name)
-        if isinstance(value, bool) or not isinstance(value, int | float):
-            raise InvalidReadingError(f"reading {event_id!r} {name} is not a number")
-        if not math.isfinite(value):
-            raise InvalidReadingError(f"reading {event_id!r} {name} is not finite")
-        sensors[name] = float(value)
-    for name in DIGITAL_SENSORS:
-        value = doc.get(name)
-        if isinstance(value, bool) or value not in (0, 1):
-            raise InvalidReadingError(f"reading {event_id!r} {name} is not 0 or 1")
-        sensors[name] = int(value)
+    try:
+        values = sensors(doc)
+    except ValueError as exc:
+        raise InvalidReadingError(f"reading {event_id!r} {exc}") from exc
     return {
         "event_id": event_id,
         "timestamp": _timestamp(doc),
         "processing_version": version,
-        "sensors": sensors,
+        "sensors": values,
     }
+
+
+def sensors(values: Mapping[str, Any]) -> dict[str, float | int]:
+    """The 15 sensors from stored values: analogs as finite floats, digitals as `0`/`1`.
+    Raises `ValueError` naming the first bad sensor."""
+    out: dict[str, float | int] = {}
+    for name in ANALOG_SENSORS:
+        value = values.get(name)
+        if isinstance(value, bool) or not isinstance(value, int | float):
+            raise ValueError(f"{name} is not a number")
+        if not math.isfinite(value):
+            raise ValueError(f"{name} is not finite")
+        out[name] = float(value)
+    for name in DIGITAL_SENSORS:
+        value = values.get(name)
+        if isinstance(value, bool) or value not in (0, 1):
+            raise ValueError(f"{name} is not 0 or 1")
+        out[name] = int(value)
+    return out
 
 
 def build_page(docs: Iterable[Mapping[str, Any]], limit: int) -> Page:

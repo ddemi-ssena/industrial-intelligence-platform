@@ -1,10 +1,12 @@
-"""Reads of the Redis live state (docs/redis.md) and the SSE relay of `live:events`.
+"""Reads of the Redis live state (docs/redis.md) and the SSE relay of `live:events`, whose
+messages are the processor's reading deltas and the scorer's anomalies.
 
 Everything here only reads. Values are parsed strictly: anything the processor's apply script
 or the rebuild could not have written is `InvalidLiveStateError`, which the API reports as 503
 with a pointer to `iip-live-state`.
 """
 
+import json
 import logging
 import math
 import re
@@ -137,18 +139,33 @@ class Subscription(Protocol):
     ) -> dict[str, Any] | None: ...
 
 
-def sse_reading(data: str) -> str:
-    """One SSE `reading` event; every line of `data` gets its own `data:` field."""
+def sse_event(name: str, data: str) -> str:
+    """One SSE event; every line of `data` gets its own `data:` field."""
     lines = "".join(f"data: {line}\n" for line in data.splitlines() or [""])
-    return f"event: reading\n{lines}\n"
+    return f"event: {name}\n{lines}\n"
+
+
+def sse_reading(data: str) -> str:
+    """One SSE `reading` event."""
+    return sse_event("reading", data)
+
+
+def event_name(text: str) -> str:
+    """`anomaly` for the scorer's messages (a JSON object with `anomaly_id`), otherwise
+    `reading`: the processor's deltas, and anything else, are relayed as before."""
+    try:
+        payload = json.loads(text)
+    except ValueError:
+        return "reading"
+    return "anomaly" if isinstance(payload, dict) and "anomaly_id" in payload else "reading"
 
 
 async def sse_events(
     subscription: Subscription, keepalive_s: float = KEEPALIVE_S
 ) -> AsyncIterator[str]:
-    """Open with a `connected` comment, then relay each published message as a `reading` event,
-    with a keepalive comment whenever nothing was sent for `keepalive_s`. Ends (without raising)
-    on a Redis error.
+    """Open with a `connected` comment, then relay each published message as an `anomaly` or
+    `reading` event (`event_name`), with a keepalive comment whenever nothing was sent for
+    `keepalive_s`. Ends (without raising) on a Redis error.
 
     The opening comment gets the response under way at once. A proxy can hold the headers until
     the first body chunk: through the Vite dev proxy, without it, the browser saw the stream open
@@ -173,6 +190,6 @@ async def sse_events(
                 log.warning("skipped a %s message that is not UTF-8", CHANNEL)
                 continue
             last_sent = time.monotonic()
-            yield sse_reading(text)
+            yield sse_event(event_name(text), text)
     except RedisError as exc:
         log.warning("live stream ended: Redis %s", type(exc).__name__)

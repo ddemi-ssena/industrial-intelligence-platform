@@ -77,8 +77,9 @@ class AnomalyStore(Protocol):
 
 
 class LiveCounters(Protocol):
-    def apply(self, anomalies: Sequence[SensorEvent]) -> int:
-        """Count each anomaly once; return how many were newly counted. Raises
+    def apply(self, anomalies: Sequence[tuple[SensorEvent, bytes]]) -> int:
+        """Count each anomaly (its event and `sensor.anomalies` JSON) once and publish it on
+        `live:events` when newly counted; return how many were newly counted. Raises
         `TransientError` (retry) or `FatalError` (stop)."""
         ...
 
@@ -223,9 +224,9 @@ class Scorer:
         ]
         if not self._deliver(messages):
             return False
-        events = [a.event for a in anomalies]
+        live = [(a.event, value) for a, (_, value) in zip(anomalies, messages, strict=True)]
         counted: list[int] = []
-        if not self._retry(lambda: counted.append(self.counters.apply(events)), "counters"):
+        if not self._retry(lambda: counted.append(self.counters.apply(live)), "counters"):
             return False
         self.stats.counted += counted[0]
         return True

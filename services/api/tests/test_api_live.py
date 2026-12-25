@@ -22,7 +22,7 @@ import pytest
 import uvicorn
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from iip_api import history
+from iip_api import anomalies, history
 from iip_api import settings as st
 from iip_api.app import create_app
 from iip_core.events import ANALOG_SENSORS, DEFAULT_MACHINE_ID, DIGITAL_SENSORS
@@ -36,6 +36,7 @@ pytestmark = pytest.mark.skipif(
 
 TEST_DB = 15
 MACHINE = DEFAULT_MACHINE_ID
+ANOMALY_MESSAGE = '{"anomaly_count":1,"anomaly_id":"anomaly:mp3-x","score":0.73}'
 
 
 @pytest.fixture
@@ -140,14 +141,24 @@ def test_the_stream_relays_a_published_message_over_http(
             assert response.status_code == 200
             assert response.headers["content-type"].startswith("text/event-stream")
             assert response.headers["cache-control"] == "no-cache"
-            # The headers arrive after the subscription, so the message cannot be missed.
+            # The headers arrive after the subscription, so the messages cannot be missed.
             assert redis.publish(channel, '{"total_events": 1, "newer": true}') == 1
+            assert redis.publish(channel, ANOMALY_MESSAGE) == 1
             lines = []
             for line in response.iter_lines():
                 lines.append(line)
-                if line.startswith("data:"):
+                if (
+                    line.startswith("data:")
+                    and len([x for x in lines if x.startswith("data:")]) == 2
+                ):
                     break
-        assert lines[-2:] == ["event: reading", 'data: {"total_events": 1, "newer": true}']
+        events = [line for line in lines if line.startswith(("event:", "data:"))]
+        assert events == [
+            "event: reading",
+            'data: {"total_events": 1, "newer": true}',
+            "event: anomaly",
+            f"data: {ANOMALY_MESSAGE}",
+        ]
     finally:
         server.should_exit = True
         thread.join(10)
@@ -155,7 +166,8 @@ def test_the_stream_relays_a_published_message_over_http(
 
 @pytest.fixture
 def scratch(settings: st.Settings) -> Iterator[tuple[str, MongoClient[dict[str, Any]]]]:
-    """A throwaway database with a `sensor_readings` time series like `mongo-init` creates."""
+    """A throwaway database with a `sensor_readings` time series and a `machine_events`
+    collection with its index, like `mongo-init` creates."""
     name = f"iip_test_{uuid.uuid4().hex[:12]}"
     client = st.make_mongo(settings)
     db = client[name]
@@ -165,6 +177,9 @@ def scratch(settings: st.Settings) -> Iterator[tuple[str, MongoClient[dict[str, 
     )
     db[history.READINGS].create_index(
         [("meta.machine_id", 1), ("timestamp", -1)], name="machine_time_desc"
+    )
+    db[anomalies.EVENTS].create_index(
+        [("machine_id", 1), ("timestamp", -1)], name="machine_time_desc"
     )
     try:
         yield name, client
@@ -212,3 +227,40 @@ def test_readings_page_through_the_real_time_series(
     assert [r["timestamp"][-5:-1] for r in seen] == ["1:00", "0:50", "0:40", "0:30", "0:20", "0:10"]
     assert [r["sensors"]["TP2"] for r in seen] == [1.5] * 6
     assert empty.json()["items"] == []
+
+
+def _anomaly(second: int, score: float) -> dict[str, Any]:
+    event_id = f"mp3-{second:032x}"
+    return {
+        "_id": f"anomaly:{event_id}",
+        "machine_id": MACHINE,
+        "event_type": "anomaly",
+        "timestamp": datetime(2020, 6, 5, 10, 0, tzinfo=UTC) + timedelta(seconds=second),
+        "event_id": event_id,
+        "score": score,
+        "model_name": "iip_anomaly_detector",
+        "model_version": "1",
+        "sensor_data": {**dict.fromkeys(ANALOG_SENSORS, 1.5), **dict.fromkeys(DIGITAL_SENSORS, 1)},
+    }
+
+
+def test_anomalies_page_through_the_real_collection(
+    settings: st.Settings, scratch: tuple[str, MongoClient[dict[str, Any]]]
+) -> None:
+    name, client = scratch
+    docs = [_anomaly(s, 0.1 * (s // 10)) for s in range(0, 70, 10)]
+    failure = {"_id": "failure:x:1", "machine_id": MACHINE, "event_type": "failure"}
+    client[name][anomalies.EVENTS].insert_many(
+        [*docs, {**failure, "timestamp": docs[0]["timestamp"]}]
+    )
+    with TestClient(_app(settings, database=name)) as api:
+        seen: list[dict[str, Any]] = []
+        params: dict[str, Any] = {"limit": 2, "min_score": 0.2, "machine_id": MACHINE}
+        while True:
+            body = api.get("/api/anomalies", params=params).json()
+            seen += body["items"]
+            if body["next_cursor"] is None:
+                break
+            params["cursor"] = body["next_cursor"]
+    assert [a["anomaly_id"] for a in seen] == [d["_id"] for d in reversed(docs[2:])]
+    assert seen[0]["sensors"]["COMP"] == 1
