@@ -151,6 +151,10 @@ Run Python commands from the repo root and frontend commands from `frontend/`.
   writes `data/processed/anomaly_scores.parquet`; needs the Parquet and the `ml` profile; about
   11 minutes and 2.7 GB of memory on the host; not alongside dbt or Airflow; see
   `docs/mlflow.md`)
+- Evaluate the models: `uv run python scripts/evaluate_models.py` (regenerates
+  `docs/reports/model-evaluation.md` and its figures from `data/processed/baseline_scores.parquet`,
+  `data/processed/anomaly_scores.parquet` and the raw Parquet; needs no MLflow; about 25 seconds
+  and 1.6 GB of memory)
 - MLflow live tests: `uv run --env-file .env pytest ml/tests/test_mlflow_live.py` (a smoke run
   and a tiny anomaly-model training under throwaway `iip_test_*` names, each loaded back by alias,
   then deleted; skipped without `MLFLOW_TRACKING_URI`)

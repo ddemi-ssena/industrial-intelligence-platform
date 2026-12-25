@@ -172,7 +172,7 @@ def render_anomaly_report(summary: AnomalySummary) -> str:
         "- Unlabelled look-alikes outside the windows (docs/reports/eda-report.md) count as "
         "false positives.",
         "- The full evaluation (distributions, consistency, the baseline comparison) is "
-        "feature 18.",
+        "docs/reports/model-evaluation.md (feature 18).",
         "",
     ]
     return "\n".join(lines)

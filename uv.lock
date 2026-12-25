@@ -735,6 +735,7 @@ dependencies = [
     { name = "mlflow-skinny" },
     { name = "numpy" },
     { name = "scikit-learn" },
+    { name = "scipy" },
 ]
 
 [package.metadata]
@@ -746,6 +747,7 @@ requires-dist = [
     { name = "mlflow-skinny", specifier = "==3.19.0" },
     { name = "numpy", specifier = ">=2" },
     { name = "scikit-learn", specifier = "==1.10.0" },
+    { name = "scipy", specifier = ">=1.14" },
 ]
 
 [[package]]
