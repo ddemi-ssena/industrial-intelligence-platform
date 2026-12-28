@@ -1,11 +1,81 @@
+/* Colour tokens for both schemes. Each comment is the token's contrast ratio against --bg and
+   --surface (WCAG 2.x). Text needs 4.5:1, chart marks and borders 3:1. The bar pair
+   --chart-1/--chart-fail passes the dataviz validator (CVD and normal-vision separation) in both
+   schemes. */
 :root {
   font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
   color-scheme: light dark;
+  --bg: #ffffff;
+  --surface: #f6f8fa;
+  --fg: #1f2328; /* 15.80 / 14.84 */
+  --muted: #59636e; /* 6.11 / 5.74 */
+  --ok: #1a7f37; /* 5.08 / 4.77 */
+  --warn: #9a4700; /* 6.41 / 6.02 */
+  --accent: #0969da; /* 5.19 / 4.88 */
+  --border: #818b98; /* 3.45 / 3.24 */
+  --badge-fg: #ffffff; /* 5.08 on --ok, 6.11 on --muted */
+  --chart-1: #0969da; /* 5.19 / 4.88 */
+  --chart-2: #8250df; /* 5.05 / 4.74 */
+  --chart-fail: #bc4c00; /* 5.03 / 4.73 */
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0d1117;
+    --surface: #161b22;
+    --fg: #e6edf3; /* 16.02 / 14.64 */
+    --muted: #9198a1; /* 6.50 / 5.94 */
+    --ok: #3fb950; /* 7.45 / 6.81 */
+    --warn: #f0883e; /* 7.48 / 6.83 */
+    --accent: #4493f8; /* 6.11 / 5.58 */
+    --border: #656c76; /* 3.57 / 3.26 */
+    --badge-fg: #0d1117; /* 7.45 on --ok, 6.50 on --muted */
+    --chart-1: #4493f8; /* 6.11 / 5.58 */
+    --chart-2: #ab7df8; /* 6.33 / 5.78 */
+    --chart-fail: #db6d28; /* 5.61 / 5.13 */
+  }
 }
 
 body {
   margin: 0;
-  padding: 2rem;
+  background: var(--bg);
+  color: var(--fg);
+}
+
+a {
+  color: var(--accent);
+}
+
+.shell-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.5rem 2rem;
+  padding: 1rem 2rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.shell-header h1 {
+  margin: 0;
+  font-size: 1.4rem;
+}
+
+.shell-header nav ul {
+  display: flex;
+  gap: 1rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.shell-header nav a[aria-current='page'] {
+  color: var(--fg);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+main {
+  padding: 1rem 2rem 2rem;
 }
 
 .live-status {
@@ -16,19 +86,24 @@ body {
   margin-left: 0.5rem;
   padding: 0.1rem 0.5rem;
   border-radius: 0.75rem;
-  background: #1a7f37;
-  color: #fff;
+  background: var(--ok);
+  color: var(--badge-fg);
   font-size: 0.8rem;
+  font-weight: 400;
   vertical-align: middle;
 }
 
+.badge.historical {
+  background: var(--muted);
+}
+
 .note {
-  color: GrayText;
+  color: var(--muted);
 }
 
 .connection.reconnecting,
 .error {
-  color: #b35900;
+  color: var(--warn);
 }
 
 .facts {
@@ -42,7 +117,7 @@ body {
 }
 
 .facts .online {
-  color: #1a7f37;
+  color: var(--ok);
   font-weight: 600;
 }
 
@@ -61,4 +136,133 @@ td {
   padding: 0.15rem 0.75rem 0.15rem 0;
   text-align: left;
   font-variant-numeric: tabular-nums;
+}
+
+.overview {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1.5rem 2rem;
+}
+
+@media (min-width: 60rem) {
+  .overview {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .overview .wide {
+    grid-column: 1 / -1;
+  }
+}
+
+.kpi-groups {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem 3rem;
+}
+
+.machines {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.charts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr));
+  gap: 1rem 2rem;
+}
+
+.chart h3 {
+  margin: 0.5rem 0;
+  font-size: 1rem;
+}
+
+.chart svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+}
+
+.chart text {
+  fill: var(--muted);
+  font-size: 11px;
+}
+
+.chart .axis {
+  stroke: var(--border);
+  stroke-width: 1;
+}
+
+.chart .grid {
+  stroke: var(--border);
+  stroke-width: 1;
+  stroke-opacity: 0.35;
+}
+
+.chart .line {
+  fill: none;
+  stroke-width: 2;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.chart .series-1 {
+  stroke: var(--chart-1);
+  fill: var(--chart-1);
+}
+
+.chart .series-2 {
+  stroke: var(--chart-2);
+  fill: var(--chart-2);
+}
+
+.chart .line.series-1,
+.chart .line.series-2 {
+  fill: none;
+}
+
+.chart .point {
+  stroke: var(--bg);
+  stroke-width: 2;
+}
+
+.chart .hit {
+  fill: transparent;
+  stroke: none;
+}
+
+.chart .bar {
+  fill: var(--chart-1);
+}
+
+.chart .bar.failure {
+  fill: var(--chart-fail);
+}
+
+.chart .hatch-line {
+  stroke: var(--bg);
+  stroke-width: 2;
+}
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1.5rem;
+  margin: 0.25rem 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.9rem;
+}
+
+.legend svg {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  margin-right: 0.4rem;
+  vertical-align: -2px;
+}
+
+details {
+  margin-top: 0.5rem;
 }

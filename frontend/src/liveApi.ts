@@ -1,5 +1,6 @@
-// Data and logic for the live status view (docs/api.md): the API shapes, the status fetch and
-// how a /api/stream delta updates a status.
+// Data and logic for the live machine status (docs/api.md): the API shapes, the JSON fetch,
+// how a /api/stream delta updates a status, and the guard that keeps a late fetch from moving
+// the view backwards.
 
 export const MACHINE_ID = 'METROPT_COMPRESSOR_01'
 export const REFRESH_MS = 30_000
@@ -29,19 +30,53 @@ export type Delta = {
   sensors: Record<string, number>
 }
 
-export async function fetchStatus(): Promise<MachineStatus> {
-  const response = await fetch(`/api/machines/${MACHINE_ID}/status`)
+/** The scorer's message on `live:events`, relayed as an SSE `anomaly` event (docs/redis.md). */
+export type AnomalyEvent = {
+  anomaly_count: number
+  anomaly_id: string
+  event_id: string
+  machine_id: string
+  timestamp: string
+  score: number
+  model_name: string
+  model_version: string
+  sensor_data: Record<string, number>
+}
+
+export class HttpError extends Error {
+  readonly status: number
+  readonly body: unknown
+
+  constructor(status: number, detail: string, body: unknown) {
+    super(`HTTP ${status}${detail ? `: ${detail}` : ''}`)
+    this.status = status
+    this.body = body
+  }
+}
+
+/** GET `url` as JSON; a non-2xx answer throws an `HttpError` carrying the API's `detail`. */
+export async function getJson<T>(url: string): Promise<T> {
+  const response = await fetch(url)
   if (!response.ok) {
     let detail = response.statusText
+    let body: unknown = null
     try {
-      const body: unknown = await response.json()
+      body = await response.json()
       if (body && typeof body === 'object' && 'detail' in body) detail = String(body.detail)
     } catch {
       // not JSON; keep the status text
     }
-    throw new Error(`HTTP ${response.status}${detail ? `: ${detail}` : ''}`)
+    throw new HttpError(response.status, detail, body)
   }
-  return (await response.json()) as MachineStatus
+  return (await response.json()) as T
+}
+
+export function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+export function fetchStatus(machineId = MACHINE_ID): Promise<MachineStatus> {
+  return getJson<MachineStatus>(`/api/machines/${machineId}/status`)
 }
 
 export function applyDelta(status: MachineStatus, delta: Delta, now: string): MachineStatus {
@@ -60,4 +95,14 @@ export function applyDelta(status: MachineStatus, delta: Delta, now: string): Ma
         }
       : status.latest_reading,
   }
+}
+
+/**
+ * A fetched status, unless deltas applied while the fetch was in flight are newer (F-19): the
+ * counter only grows within one state version, so a higher current `total_events` means the
+ * fetch read Redis before them. A rebuild that lowers the counter shows with the next delta.
+ */
+export function mergeFetched(current: MachineStatus | null, fetched: MachineStatus): MachineStatus {
+  if (!current || current.total_events <= fetched.total_events) return fetched
+  return { ...fetched, total_events: current.total_events, latest_reading: current.latest_reading }
 }

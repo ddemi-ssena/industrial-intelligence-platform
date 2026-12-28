@@ -33,6 +33,13 @@ cd frontend && npm run dev                  # dashboard on http://localhost:5173
 - **Redis connection:** it connects as `iip-api`, so `iip-live-state --rebuild` (which refuses
   while `iip-processor` is connected) is not blocked by it.
 
+## Dashboard use
+
+The Overview page (`/`, [frontend/README.md](../frontend/README.md)) reads `/api/dashboard/summary`,
+`/api/machines`, `/api/machines/{machine_id}/status`, `/api/analytics/trends`, `/api/anomalies`
+and `/api/stream`. `/api/models/performance`, `/api/machines/{machine_id}` and its `/readings`
+are for the pages of features 23-25.
+
 ## `GET /api/health`
 
 | Status | Body |

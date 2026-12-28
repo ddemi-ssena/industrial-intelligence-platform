@@ -1,118 +1,29 @@
-// Live status of the one replayed compressor (feature 10, docs/api.md): fetches
-// /api/machines/{id}/status on load, on every stream (re)connect and every 30 s, and applies
-// the /api/stream `reading` deltas in between. Pub/sub is fire-and-forget, so the refetch on
-// (re)connect is what keeps the view correct after missed deltas.
-import { useCallback, useEffect, useState } from 'react'
-import {
-  applyDelta,
-  type Delta,
-  fetchStatus,
-  type MachineStatus,
-  RECONNECT_MS,
-  REFRESH_MS,
-} from './liveApi'
+// The latest sensor values of one machine (feature 10, docs/api.md). Presentational: the page
+// owns the data (`useMachineStatus`) and the one stream that updates it.
+import type { StatusLoad } from './useMachineStatus'
 
-type Load =
-  | { kind: 'loading' }
-  | { kind: 'error'; message: string }
-  | { kind: 'ready'; status: MachineStatus; refreshError: string | null }
-
-type Connection = 'connecting' | 'live' | 'reconnecting'
-
-const CONNECTION_TEXT: Record<Connection, string> = {
-  connecting: 'Connecting to the live stream…',
-  live: 'Live stream connected',
-  reconnecting: 'Live stream lost; reconnecting…',
+type Props = {
+  load: StatusLoad
+  onRetry: () => void
 }
 
 function formatValue(value: number): string {
   return Number.isInteger(value) ? String(value) : value.toFixed(3)
 }
 
-export default function LiveStatus() {
-  const [load, setLoad] = useState<Load>({ kind: 'loading' })
-  const [connection, setConnection] = useState<Connection>('connecting')
-
-  // Promise callbacks, not `await`: the state is set when the fetch settles, never synchronously.
-  const refresh = useCallback(
-    () =>
-      fetchStatus().then(
-        (status) => setLoad({ kind: 'ready', status, refreshError: null }),
-        (error: unknown) => {
-          const message = error instanceof Error ? error.message : String(error)
-          setLoad((current) =>
-            current.kind === 'ready'
-              ? { ...current, refreshError: message }
-              : { kind: 'error', message },
-          )
-        },
-      ),
-    [],
-  )
-
-  useEffect(() => {
-    let source: EventSource | null = null
-    let retry: ReturnType<typeof setTimeout> | undefined
-    let stopped = false
-
-    const connect = () => {
-      source = new EventSource('/api/stream')
-      source.onopen = () => {
-        setConnection('live')
-        void refresh()
-      }
-      source.onerror = () => {
-        setConnection('reconnecting')
-        // The browser retries on its own unless the stream is CLOSED (e.g. an HTTP 503).
-        if (source?.readyState === EventSource.CLOSED && !stopped) {
-          source.close()
-          retry = setTimeout(connect, RECONNECT_MS)
-        }
-      }
-      source.addEventListener('reading', (event) => {
-        let delta: Delta
-        try {
-          delta = JSON.parse((event as MessageEvent<string>).data) as Delta
-        } catch {
-          return
-        }
-        setLoad((current) =>
-          current.kind === 'ready'
-            ? { ...current, status: applyDelta(current.status, delta, new Date().toISOString()) }
-            : current,
-        )
-      })
-    }
-
-    void refresh()
-    connect()
-    const timer = setInterval(() => void refresh(), REFRESH_MS)
-    return () => {
-      stopped = true
-      clearInterval(timer)
-      clearTimeout(retry)
-      source?.close()
-    }
-  }, [refresh])
-
+export default function LiveStatus({ load, onRetry }: Props) {
   return (
     <section aria-labelledby="live-title" className="live-status">
       <h2 id="live-title">
         Machine status <span className="badge">Live</span>
       </h2>
-      <p className="note">
-        Replay of the MetroPT-3 dataset (one metro train air compressor), not a live plant feed.
-      </p>
-      <p role="status" aria-live="polite" className={`connection ${connection}`}>
-        {CONNECTION_TEXT[connection]}
-      </p>
 
       {load.kind === 'loading' && <p>Loading status…</p>}
 
       {load.kind === 'error' && (
         <div role="alert" className="error">
           <p>Could not load the machine status ({load.message}).</p>
-          <button type="button" onClick={() => void refresh()}>
+          <button type="button" onClick={onRetry}>
             Retry
           </button>
         </div>
