@@ -289,6 +289,8 @@ The scorer is not part of the end-to-end test: it needs a trained champion model
 | M5 | Scorer, API, dashboard | done |
 | M6 | Production readiness: full Docker stack, observability, CI, documentation | done |
 
-## Dataset and licence
+## Licence and dataset
+
+The code and documentation are under the [MIT licence](LICENSE). The MetroPT-3 data, including the small extract in `data/reference/`, is not: it keeps its own licence, CC BY 4.0.
 
 The MetroPT-3 dataset is by Davari, Veloso, Ribeiro and Gama (2021), published in the UCI Machine Learning Repository, DOI [10.24432/C5VW3R](https://doi.org/10.24432/C5VW3R), under CC BY 4.0. It covers one real compressor. Any additional machines shown in demos are explicitly marked as simulated.
