@@ -332,8 +332,8 @@ that keep their schema.
   `comp_on_ratio`.
   - A failure interval overlaps a day when it starts before the next UTC midnight and ends at or
     after this one. Intervals without both ends are not counted.
-  - **There are no health levels** (healthy, warning, failing). They are still undefined; the
-    dashboard features (22-23) decide them.
+  - **There are no health levels** (healthy, warning, failing): none is defined, so the dashboard
+    shows separate facts instead ([limitations.md](limitations.md)).
 - **`fct_sensor_daily_stats`**: the exported columns of `int_machine_daily_metrics`: `machine_id`,
   `reading_date`, `sensor` (lowercase), `sensor_kind`, `reading_count`, `min_value`, `max_value`,
   `avg_value` and `stddev_value` (sample, null with one reading). `/api/analytics/sensor-stats`

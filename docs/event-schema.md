@@ -136,6 +136,8 @@ iip-processor`) publishes the cleaned event to `sensor.processed`. Code:
 
 - Analog values are passed through unchanged; digital values become the integers `0` and `1`.
 - The same input always produces the same bytes, so a redelivered message yields an identical copy.
+- The scorer checks each `sensor.processed` value again with the same rules and issue codes, plus
+  `missing_value` for a message without a value.
 - On top of the validation above, the processor applies two more checks:
 
 | code | field | meaning |
@@ -207,8 +209,7 @@ either stage, in the `data_quality_logs` collection of `MONGO_DATABASE` (validat
 | `logged_at` | when the document was first written (UTC) |
 
 Writes are upserts with `$setOnInsert`, so a redelivered DLQ message neither duplicates nor
-changes its document. Indexes and schema validation arrive with the MongoDB collections
-(feature 7).
+changes its document.
 
 ## Anomaly message
 

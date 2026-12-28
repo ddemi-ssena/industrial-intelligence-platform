@@ -7,7 +7,8 @@ A profile is a label on a service. Services with a profile start only when that 
 
 ```bash
 docker compose --profile core up -d                  # Kafka, MongoDB, Redis
-docker compose --profile core --profile pipeline up -d   # + Airflow (M3)
+docker compose --profile pipeline up -d              # MongoDB, Postgres, Airflow
+docker compose --profile ml up -d                    # MLflow and its Postgres
 docker compose --profile app up -d                   # the whole live stack in containers
 ```
 
@@ -16,12 +17,12 @@ docker compose --profile app up -d                   # the whole live stack in c
 ## Healthchecks
 A container can be *running* while the program inside isn't *ready*. MongoDB, for example, may still be initializing. A healthcheck is a command Docker runs periodically; the container is `healthy` only when it succeeds.
 
-Later, services declare `depends_on: {mongo: {condition: service_healthy}}`, so they start only once their dependencies are actually ready.
+Services declare `depends_on: {mongo: {condition: service_healthy}}`, so they start only once their dependencies are actually ready.
 
 | Service | Healthcheck |
 |---|---|
 | Kafka | `kafka-broker-api-versions.sh` asks the broker which APIs it supports. Its CLI runs with a 64 MB heap so the check stays cheap. |
-| MongoDB | `mongosh` sends `ping` |
+| MongoDB | `mongosh` sends `ping` through the container's network address. On a new volume the image first runs a setup-only server on `127.0.0.1`, which must not count as ready. |
 | Redis | `redis-cli ping` |
 | API | `GET /api/health`, which is 503 while MongoDB or Redis is down |
 | Dashboard | nginx answers `/` |

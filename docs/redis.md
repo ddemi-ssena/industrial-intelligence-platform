@@ -12,9 +12,9 @@ The online scorer writes the anomaly counters after storing each anomaly in Mong
 - Compose runs `redis:7.4.12-alpine` with `maxmemory 512mb`, `maxmemory-policy noeviction` and
   `appendonly yes`, bound to `127.0.0.1:${REDIS_PORT:-6379}`. There is no password; the port is
   reachable from this machine only.
-- The processor connects to `127.0.0.1` on `REDIS_PORT` (default 6379), database 0, with 5 s
-  connect and socket timeouts. It checks Redis at startup and exits 1 with a hint when Redis is
-  unreachable.
+- The processor connects to `REDIS_HOST` (default `127.0.0.1`; `redis` in the containers) on
+  `REDIS_PORT` (default 6379), database 0, with 5 s connect and socket timeouts. It checks
+  Redis at startup and exits 1 with a hint when Redis is unreachable.
 
 ## Keys
 
@@ -44,7 +44,8 @@ A missing counter means 0.
   as `0`/`1`.
 
 **Status:** `online` means a reading was applied within the last 60 s of wall-clock time, and an
-absent key means `offline`. Health levels are not defined yet; see ADR-0003.
+absent key means `offline`. There are no health levels
+(healthy, warning, failing); see [limitations.md](limitations.md).
 
 ## Apply script
 

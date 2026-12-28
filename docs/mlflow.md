@@ -2,7 +2,7 @@
 
 The `ml` compose profile runs an MLflow 3.19.0 tracking server with its model registry. Training
 on the host logs runs and registers models there, and services read models back from the same
-place. The online scorer (feature 19) will load the `@champion` model from it.
+place. The [online scorer](scorer.md) loads the `@champion` model from it.
 
 | What | Where |
 |---|---|
