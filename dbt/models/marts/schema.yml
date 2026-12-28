@@ -172,6 +172,64 @@ models:
                 min_value: 0
                 max_value: 1
 
+  - name: fct_sensor_daily_stats
+    description: >
+      One row per machine, UTC day and sensor with that day's statistics
+      (int_machine_daily_metrics), exported for the API.
+    data_tests:
+      - unique_combination:
+          arguments:
+            columns: [machine_id, reading_date, sensor]
+    columns:
+      - name: machine_id
+        description: Machine.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_machine')
+                field: machine_id
+      - name: reading_date
+        description: UTC calendar day.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_date')
+                field: date_day
+      - name: sensor
+        description: Lowercased sensor name.
+        data_tests:
+          - not_null
+      - name: sensor_kind
+        description: analog or digital.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [analog, digital]
+      - name: reading_count
+        description: Readings of this sensor that day.
+        data_tests:
+          - not_null
+          - in_range:
+              arguments:
+                min_value: 1
+      - name: min_value
+        description: Smallest value that day.
+        data_tests:
+          - not_null
+      - name: max_value
+        description: Largest value that day.
+        data_tests:
+          - not_null
+      - name: avg_value
+        description: Mean value that day; for a digital sensor, the share of readings at 1.
+        data_tests:
+          - not_null
+      - name: stddev_value
+        description: Sample standard deviation that day; null with one reading.
+
   - name: fct_anomaly_events
     description: >
       One row per anomaly record the online scorer wrote. The scored reading's sensor values are

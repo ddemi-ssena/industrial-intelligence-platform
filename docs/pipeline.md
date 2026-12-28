@@ -272,6 +272,7 @@ Every column is described in `dbt/models/*/schema.yml`.
 | `dim_machine` | external | one row per machine | machines seen in the readings |
 | `fct_sensor_readings` | external | one row per logical reading | the canonical copy, with its UTC day |
 | `fct_machine_health` | external | one row per machine and UTC day with readings | daily operating facts |
+| `fct_sensor_daily_stats` | external | one row per machine, UTC day and sensor | the daily statistics, for the API |
 | `fct_anomaly_events` | external | one row per anomaly record | the scorer's anomalies |
 
 - **`stg_sensor_readings`** keeps the canonical copy per `event_id`
@@ -333,6 +334,10 @@ that keep their schema.
     after this one. Intervals without both ends are not counted.
   - **There are no health levels** (healthy, warning, failing). They are still undefined; the
     dashboard features (22-23) decide them.
+- **`fct_sensor_daily_stats`**: the exported columns of `int_machine_daily_metrics`: `machine_id`,
+  `reading_date`, `sensor` (lowercase), `sensor_kind`, `reading_count`, `min_value`, `max_value`,
+  `avg_value` and `stddev_value` (sample, null with one reading). `/api/analytics/sensor-stats`
+  combines the days of a range ([api.md](api.md#get-apianalyticssensor-stats)).
 - **`fct_anomaly_events`**: `anomaly_id` (the record's `_id`), `event_id` (the scored reading),
   `machine_id`, `anomaly_at` (the reading time), `anomaly_date` (its UTC day), `score`,
   `model_name`, `model_version` and `in_failure_window` (the reading time lies within a
@@ -349,7 +354,7 @@ that keep their schema.
 are used, so the build needs no `dbt deps` and no network.
 
 - **Null and unique:** keys and required columns are `not_null`; single-column grains are
-  `unique`. Composite grains (measurement, daily metric, machine health) use
+  `unique`. Composite grains (measurement, daily metric, sensor day, machine health) use
   `unique_combination`.
 - **Range:** the analog sensors are `in_range` of the `analog_bounds` var in `dbt_project.yml`,
   inclusive, equal to `iip_core.processing.ANALOG_BOUNDS` (a pytest keeps them equal). Digital
@@ -376,7 +381,7 @@ to MongoDB or Redis. In Airflow, `quality_gate` turns that result into a failed 
 
 ### Snapshot counts
 
-The 2026-12-25 snapshot gives these counts (`Done. PASS=90 WARN=0 ERROR=0`):
+The 2026-12-25 snapshot gives these counts (`Done. PASS=113 WARN=0 ERROR=0`):
 
 | model | rows |
 |---|---|
@@ -388,6 +393,7 @@ The 2026-12-25 snapshot gives these counts (`Done. PASS=90 WARN=0 ERROR=0`):
 | `dim_machine` | 1 |
 | `fct_sensor_readings` | 74,909 |
 | `fct_machine_health` | 19 (1 reading day overlaps a documented failure) |
+| `fct_sensor_daily_stats` | 285, equal to `int_machine_daily_metrics` |
 | `fct_anomaly_events` | 1,298 (435 within a failure interval), equal to the `machine_events` anomaly count |
 
 The build takes a few seconds.

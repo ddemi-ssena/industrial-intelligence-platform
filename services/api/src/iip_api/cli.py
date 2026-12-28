@@ -40,8 +40,9 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         prog="iip-api",
         description=(
             "Serve the read-only API on 127.0.0.1: /api/health, /api/machines (readings, "
-            "status), /api/anomalies, /api/analytics/trends, /api/dashboard/summary, "
-            "/api/models/performance and the /api/stream SSE relay. Settings come from "
+            "status), /api/anomalies, /api/analytics/trends, "
+            "/api/analytics/sensor-stats, /api/dashboard/summary, /api/models/performance "
+            "and the /api/stream SSE relay. Settings come from "
             "MONGO_ROOT_USERNAME, MONGO_ROOT_PASSWORD, MONGO_PORT, MONGO_DATABASE, REDIS_PORT, "
             "IIP_MARTS_DIR and MLFLOW_TRACKING_URI; run with `uv run --env-file .env iip-api`."
         ),

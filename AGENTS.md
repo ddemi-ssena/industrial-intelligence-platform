@@ -129,8 +129,8 @@ Run Python commands from the repo root and frontend commands from `frontend/`.
   and needs the processor and the scorer stopped; see `docs/redis.md`)
 - Run the API: `uv run --env-file .env iip-api` (read-only; serves `/api/health`, `/api/machines`,
   `/api/machines/{machine_id}` with `/readings` (MongoDB history, paginated) and `/status` (Redis
-  live state), `/api/anomalies` (paginated), `/api/analytics/trends` and `/api/dashboard/summary`
-  (the mart Parquet exports in `IIP_MARTS_DIR`, default `warehouse/marts`, plus Redis for the
+  live state), `/api/anomalies` (paginated), `/api/analytics/trends`, `/api/analytics/sensor-stats`
+  and `/api/dashboard/summary` (the mart Parquet exports in `IIP_MARTS_DIR`, default `warehouse/marts`, plus Redis for the
   summary), `/api/models/performance` (the MLflow registry through `MLFLOW_TRACKING_URI`), and
   the `/api/stream` SSE relay of reading and anomaly events on
   http://127.0.0.1:8100; `--port` changes the port; the frontend dev server proxies `/api` to it;

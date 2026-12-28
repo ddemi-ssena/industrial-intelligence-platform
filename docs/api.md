@@ -38,7 +38,7 @@ cd frontend && npm run dev                  # dashboard on http://localhost:5173
 The Overview page (`/`, [frontend/README.md](../frontend/README.md)) reads `/api/dashboard/summary`,
 `/api/machines`, `/api/machines/{machine_id}/status`, `/api/analytics/trends`, `/api/anomalies`
 and `/api/stream`. `/api/models/performance`, `/api/machines/{machine_id}` and its `/readings`
-are for the pages of features 23-25.
+are for the pages of features 23-25, and `/api/analytics/sensor-stats` for feature 25.
 
 ## `GET /api/health`
 
@@ -262,6 +262,48 @@ small. A range with no rows gives `"items": []`.
 | 422 | `start must not be after end` | |
 | 503 | `analytics not built; run the ELT chain` | `fct_machine_health.parquet` does not exist |
 | 503 | `analytics unavailable` | the file cannot be read: corrupt, half-written, or without a column above |
+
+## `GET /api/analytics/sensor-stats`
+
+Statistics of each sensor over a range of days, one item per machine and sensor. They come from
+the daily rows of the `fct_sensor_daily_stats` mart ([pipeline.md](pipeline.md)) in
+`IIP_MARTS_DIR/fct_sensor_daily_stats.parquet`, so they are as fresh as the last `iip_elt` run.
+
+The parameters are those of [`/api/analytics/trends`](#get-apianalyticstrends): `machine_id`,
+`start` and `end` (inclusive UTC days). Without a range, every stored day counts.
+
+```json
+{
+  "items": [
+    {"machine_id": "METROPT_COMPRESSOR_01", "sensor": "TP2", "kind": "analog",
+     "reading_count": 74909, "day_count": 19, "min": -0.03, "max": 10.6, "avg": 1.2,
+     "stddev": 3.1}
+  ],
+  "updated_at": "2026-12-28T15:44:37Z"
+}
+```
+
+The values only show the shape.
+
+| Field | Meaning |
+|---|---|
+| `sensor`, `kind` | the event schema's sensor name ([event-schema.md](event-schema.md)); `analog` or `digital` |
+| `reading_count`, `day_count` | readings, and days with readings, in the range |
+| `min`, `max` | extremes over the range |
+| `avg` | mean over all readings: daily means weighted by their reading counts. For a digital sensor, the share of readings at 1 |
+| `stddev` | sample standard deviation over all readings, or `null` with a single one |
+| `updated_at` | modification time of `fct_sensor_daily_stats.parquet` (UTC, seconds) |
+
+- **Exact, not approximate:** `avg` and `stddev` equal those of the individual readings taken
+  together. The variance adds the spread within each day to the spread between the daily means.
+- **Order:** `machine_id`, then the event schema's sensor order (analog, then digital). A range
+  with no rows gives `"items": []`.
+
+| Status | `detail` | When |
+|---|---|---|
+| 404, 422 | as for the trends endpoint | an unregistered `machine_id`, a bad date, or `start` after `end` |
+| 503 | `analytics not built; run the ELT chain` | `fct_sensor_daily_stats.parquet` does not exist |
+| 503 | `analytics unavailable` | the file cannot be read, lacks a column, or holds an unknown sensor or a null count, minimum, maximum or mean |
 
 ## `GET /api/dashboard/summary`
 

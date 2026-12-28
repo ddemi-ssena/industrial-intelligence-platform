@@ -6,6 +6,7 @@ apart: a mart that was never built (`MartMissingError`), and one that cannot be 
 column (`MartUnavailableError`), which is also what a file being rewritten by `dbt build` gives.
 """
 
+import math
 from collections.abc import Sequence
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -13,11 +14,12 @@ from typing import Any, Final
 
 import pyarrow as pa
 import pyarrow.parquet as pq
-from iip_core.events import wire_timestamp
+from iip_core.events import ANALOG_SENSORS, SENSOR_NAMES, wire_timestamp
 
 HEALTH: Final = "fct_machine_health"
 MACHINES: Final = "dim_machine"
 ANOMALIES: Final = "fct_anomaly_events"
+SENSOR_STATS: Final = "fct_sensor_daily_stats"
 
 TREND_COLUMNS: Final = (
     "machine_id",
@@ -33,6 +35,17 @@ TREND_COLUMNS: Final = (
     "avg_reservoirs",
     "comp_on_ratio",
 )
+SENSOR_STATS_COLUMNS: Final = (
+    "machine_id",
+    "sensor",
+    "reading_count",
+    "min_value",
+    "max_value",
+    "avg_value",
+    "stddev_value",
+)
+# The marts hold lowercased sensor names; the API uses the event schema's.
+_SENSOR_INDEX: Final = {name.lower(): i for i, name in enumerate(SENSOR_NAMES)}
 
 
 class MartMissingError(Exception):
@@ -85,13 +98,9 @@ def _float(value: Any) -> float | None:
     return None if value is None else float(value)
 
 
-def trends(
-    marts_dir: Path,
-    machine_id: str | None = None,
-    start: date | None = None,
-    end: date | None = None,
-) -> dict[str, Any]:
-    """Daily rows of `fct_machine_health`, ordered by date, then machine."""
+def _day_filters(
+    machine_id: str | None, start: date | None, end: date | None
+) -> list[tuple[str, str, Any]] | None:
     filters: list[tuple[str, str, Any]] = []
     if machine_id is not None:
         filters.append(("machine_id", "=", machine_id))
@@ -99,7 +108,17 @@ def trends(
         filters.append(("reading_date", ">=", start))
     if end is not None:
         filters.append(("reading_date", "<=", end))
-    rows = _rows(marts_dir, HEALTH, TREND_COLUMNS, filters or None)
+    return filters or None
+
+
+def trends(
+    marts_dir: Path,
+    machine_id: str | None = None,
+    start: date | None = None,
+    end: date | None = None,
+) -> dict[str, Any]:
+    """Daily rows of `fct_machine_health`, ordered by date, then machine."""
+    rows = _rows(marts_dir, HEALTH, TREND_COLUMNS, _day_filters(machine_id, start, end))
     rows.sort(key=lambda r: (r["reading_date"], r["machine_id"]))
     items = [
         {
@@ -119,6 +138,58 @@ def trends(
         for r in rows
     ]
     return {"items": items, "updated_at": updated_at(marts_dir, HEALTH)}
+
+
+def _combine(days: list[dict[str, Any]]) -> dict[str, Any]:
+    """One sensor's daily rows as the statistics of all their readings taken together.
+
+    The mean is weighted by the daily counts. The sample variance adds the spread within each
+    day, `(n - 1) * s^2`, to the spread of the daily means, `n * (m - M)^2`.
+    """
+    count = sum(d["reading_count"] for d in days)
+    mean = math.fsum(d["reading_count"] * d["avg_value"] for d in days) / count
+    squares = math.fsum(
+        (d["reading_count"] - 1) * (d["stddev_value"] or 0.0) ** 2
+        + d["reading_count"] * (d["avg_value"] - mean) ** 2
+        for d in days
+    )
+    return {
+        "reading_count": count,
+        "day_count": len(days),
+        "min": min(d["min_value"] for d in days),
+        "max": max(d["max_value"] for d in days),
+        "avg": mean,
+        "stddev": math.sqrt(squares / (count - 1)) if count > 1 else None,
+    }
+
+
+def sensor_stats(
+    marts_dir: Path,
+    machine_id: str | None = None,
+    start: date | None = None,
+    end: date | None = None,
+) -> dict[str, Any]:
+    """Statistics per machine and sensor over the days of `fct_sensor_daily_stats` in the range,
+    ordered by machine, then the event schema's sensor order."""
+    groups: dict[tuple[str, int], list[dict[str, Any]]] = {}
+    filters = _day_filters(machine_id, start, end)
+    for row in _rows(marts_dir, SENSOR_STATS, SENSOR_STATS_COLUMNS, filters):
+        index = _SENSOR_INDEX.get(row["sensor"])
+        if index is None:
+            raise MartUnavailableError(f"{SENSOR_STATS}: unknown sensor {row['sensor']!r}")
+        if any(row[c] is None for c in ("reading_count", "min_value", "max_value", "avg_value")):
+            raise MartUnavailableError(f"{SENSOR_STATS}: a statistic of {row['sensor']} is null")
+        groups.setdefault((row["machine_id"], index), []).append(row)
+    items = [
+        {
+            "machine_id": machine,
+            "sensor": SENSOR_NAMES[index],
+            "kind": "analog" if index < len(ANALOG_SENSORS) else "digital",
+            **_combine(days),
+        }
+        for (machine, index), days in sorted(groups.items())
+    ]
+    return {"items": items, "updated_at": updated_at(marts_dir, SENSOR_STATS)}
 
 
 def history(marts_dir: Path) -> dict[str, Any]:

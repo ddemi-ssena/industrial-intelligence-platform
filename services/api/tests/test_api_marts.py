@@ -1,6 +1,9 @@
-"""Unit tests of `/api/analytics/trends` and `/api/dashboard/summary`, over mart Parquet files
-written into `tmp_path` with the dbt export schemas, and a fake Redis."""
+"""Unit tests of `/api/analytics/trends`, `/api/analytics/sensor-stats` and
+`/api/dashboard/summary`, over mart Parquet files written into `tmp_path` with the dbt
+export schemas, and a fake Redis."""
 
+import math
+import statistics
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
@@ -11,7 +14,7 @@ import pytest
 from fastapi.testclient import TestClient
 from iip_api import marts
 from iip_api.app import create_app
-from iip_core.events import DEFAULT_MACHINE_ID
+from iip_core.events import ANALOG_SENSORS, DEFAULT_MACHINE_ID, SENSOR_NAMES
 from redis.exceptions import ConnectionError as RedisConnectionError
 
 MACHINE = DEFAULT_MACHINE_ID
@@ -242,6 +245,150 @@ def test_a_mart_without_a_column_is_503_unavailable(marts_dir: Path) -> None:
     row = {k: v for k, v in _day(3).items() if k != "anomaly_count"}
     _write(marts_dir, marts.HEALTH, [row], schema)
     response = _client(marts_dir).get("/api/analytics/trends")
+    assert response.json() == {"detail": "analytics unavailable"}
+
+
+# ---------------------------------------------------------------- sensor stats
+
+STATS_URL = "/api/analytics/sensor-stats"
+STATS_SCHEMA = pa.schema(
+    [
+        ("machine_id", pa.string()),
+        ("reading_date", pa.date32()),
+        ("sensor", pa.string()),
+        ("sensor_kind", pa.string()),
+        ("reading_count", pa.int64()),
+        ("min_value", pa.float64()),
+        ("max_value", pa.float64()),
+        ("avg_value", pa.float64()),
+        ("stddev_value", pa.float64()),
+    ]
+)
+# Raw TP2 values per day of June 2020: days of different sizes, one with a single reading.
+TP2_DAYS = {3: [1.0, 2.0, 4.0, 9.5], 4: [-0.5], 5: [8.0, 8.25]}
+
+
+def _stat(day: int, sensor: str, values: list[float], machine: str = MACHINE) -> dict[str, Any]:
+    return {
+        "machine_id": machine,
+        "reading_date": date(2020, 6, day),
+        "sensor": sensor.lower(),
+        "sensor_kind": "analog" if sensor in ANALOG_SENSORS else "digital",
+        "reading_count": len(values),
+        "min_value": min(values),
+        "max_value": max(values),
+        "avg_value": statistics.fmean(values),
+        "stddev_value": statistics.stdev(values) if len(values) > 1 else None,
+    }
+
+
+def _stats_dir(tmp_path: Path, rows: list[dict[str, Any]]) -> Path:
+    path = tmp_path / "marts"
+    _write(path, marts.SENSOR_STATS, rows, STATS_SCHEMA)
+    return path
+
+
+@pytest.fixture
+def stats_dir(tmp_path: Path) -> Path:
+    rows = [_stat(day, "TP2", values) for day, values in TP2_DAYS.items()]
+    rows += [_stat(3, "COMP", [1.0, 0.0, 1.0, 1.0]), _stat(3, "TP2", [100.0], OTHER)]
+    return _stats_dir(tmp_path, rows)
+
+
+def test_sensor_stats_equal_those_of_all_the_readings_together(stats_dir: Path) -> None:
+    body = _client(stats_dir).get(STATS_URL).json()
+    assert [(i["machine_id"], i["sensor"]) for i in body["items"]] == [
+        (MACHINE, "TP2"),
+        (MACHINE, "COMP"),
+        (OTHER, "TP2"),
+    ]
+    tp2, comp, other = body["items"]
+    values = [v for day in TP2_DAYS.values() for v in day]
+    assert math.isclose(tp2.pop("avg"), statistics.fmean(values))
+    assert math.isclose(tp2.pop("stddev"), statistics.stdev(values))
+    assert tp2 == {
+        "machine_id": MACHINE,
+        "sensor": "TP2",
+        "kind": "analog",
+        "reading_count": 7,
+        "day_count": 3,
+        "min": -0.5,
+        "max": 9.5,
+    }
+    assert (comp["kind"], comp["avg"], comp["min"], comp["max"]) == ("digital", 0.75, 0.0, 1.0)
+    assert (other["reading_count"], other["stddev"]) == (1, None)
+    assert body["updated_at"] == _mtime(stats_dir / "fct_sensor_daily_stats.parquet")
+
+
+def test_sensor_stats_filter_by_machine_and_inclusive_dates(stats_dir: Path) -> None:
+    params = {"machine_id": MACHINE, "start": "2020-06-04", "end": "2020-06-05"}
+    (item,) = _client(stats_dir).get(STATS_URL, params=params).json()["items"]
+    values = TP2_DAYS[4] + TP2_DAYS[5]
+    assert (item["sensor"], item["reading_count"], item["day_count"]) == ("TP2", 3, 2)
+    assert math.isclose(item["avg"], statistics.fmean(values))
+    assert math.isclose(item["stddev"], statistics.stdev(values))
+
+
+def test_sensor_stats_list_every_sensor_in_schema_order(tmp_path: Path) -> None:
+    rows = [_stat(3, sensor, [0.0, 1.0]) for sensor in sorted(SENSOR_NAMES)]
+    items = _client(_stats_dir(tmp_path, rows)).get(STATS_URL).json()["items"]
+    assert [i["sensor"] for i in items] == list(SENSOR_NAMES)
+    assert [i["kind"] for i in items] == ["analog"] * 7 + ["digital"] * 8
+
+
+def test_sensor_stats_of_an_empty_range(stats_dir: Path) -> None:
+    body = _client(stats_dir).get(STATS_URL, params={"start": "2021-01-01"}).json()
+    assert body["items"] == []
+
+
+@pytest.mark.parametrize(
+    ("params", "status", "detail"),
+    [
+        ({"machine_id": "NOPE"}, 404, "unknown machine: NOPE"),
+        ({"start": "2020-06-05", "end": "2020-06-04"}, 422, "start must not be after end"),
+        ({"end": "2020-02-30"}, 422, "end is not a valid date: 2020-02-30"),
+        ({"start": "2020-6-5"}, 422, None),
+    ],
+)
+def test_bad_sensor_stats_filters(
+    stats_dir: Path, params: dict[str, str], status: int, detail: str | None
+) -> None:
+    response = _client(stats_dir).get(STATS_URL, params=params)
+    assert response.status_code == status
+    if detail is not None:
+        assert response.json() == {"detail": detail}
+
+
+def test_sensor_stats_without_the_mart_are_503_not_built(marts_dir: Path) -> None:
+    response = _client(marts_dir).get(STATS_URL)  # the other marts exist
+    assert response.status_code == 503
+    assert response.json() == {"detail": "analytics not built; run the ELT chain"}
+
+
+def _corrupt(path: Path) -> None:
+    (path / "fct_sensor_daily_stats.parquet").write_bytes(b"PAR1 half-written")
+
+
+def _without_a_column(path: Path) -> None:
+    schema = STATS_SCHEMA.remove(STATS_SCHEMA.get_field_index("stddev_value"))
+    row = {k: v for k, v in _stat(3, "TP2", [1.0]).items() if k != "stddev_value"}
+    _write(path, marts.SENSOR_STATS, [row], schema)
+
+
+def _unknown_sensor(path: Path) -> None:
+    _write(path, marts.SENSOR_STATS, [_stat(3, "TP9", [1.0])], STATS_SCHEMA)
+
+
+def _null_mean(path: Path) -> None:
+    row = _stat(3, "TP2", [1.0]) | {"avg_value": None}
+    _write(path, marts.SENSOR_STATS, [row], STATS_SCHEMA)
+
+
+@pytest.mark.parametrize("damage", [_corrupt, _without_a_column, _unknown_sensor, _null_mean])
+def test_an_unusable_sensor_stats_mart_is_503_unavailable(stats_dir: Path, damage: Any) -> None:
+    damage(stats_dir)
+    response = _client(stats_dir).get(STATS_URL)
+    assert response.status_code == 503
     assert response.json() == {"detail": "analytics unavailable"}
 
 

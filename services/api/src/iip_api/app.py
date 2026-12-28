@@ -1,7 +1,8 @@
 """The FastAPI app: `/api/health`, the machine list, details, stored readings and live status
-under `/api/machines`, `/api/anomalies`, the dashboard summary and daily trends from the mart
-exports, model performance from the MLflow registry, and the `/api/stream` SSE relay
-(docs/api.md). Clients are injected so tests can pass fakes; the app only reads."""
+under `/api/machines`, `/api/anomalies`, the dashboard summary, daily trends and sensor
+statistics from the mart exports, model performance from the MLflow registry, and the
+`/api/stream` SSE relay (docs/api.md). Clients are injected so tests can pass fakes;
+the app only reads."""
 
 import logging
 from collections.abc import AsyncIterator
@@ -119,6 +120,23 @@ class TrendDay(BaseModel):
 
 class Trends(BaseModel):
     items: list[TrendDay]
+    updated_at: str
+
+
+class SensorStat(BaseModel):
+    machine_id: str
+    sensor: str
+    kind: Literal["analog", "digital"]
+    reading_count: int
+    day_count: int
+    min: float
+    max: float
+    avg: float
+    stddev: float | None
+
+
+class SensorStats(BaseModel):
+    items: list[SensorStat]
     updated_at: str
 
 
@@ -247,6 +265,17 @@ def create_app(
             return date.fromisoformat(text)
         except ValueError as exc:
             raise HTTPException(422, f"{name} is not a valid date: {text}") from exc
+
+    def day_range(
+        machine_id: str | None, start: str | None, end: str | None
+    ) -> tuple[date | None, date | None]:
+        """The analytics filters, checked: a registered machine and an ordered day range."""
+        if machine_id is not None:
+            registered(machine_id)
+        first, last = day("start", start), day("end", end)
+        if first is not None and last is not None and first > last:
+            raise HTTPException(422, "start must not be after end")
+        return first, last
 
     def window(start: str | None, end: str | None) -> tuple[datetime | None, datetime | None]:
         lower, upper = timestamp("start", start), timestamp("end", end)
@@ -394,13 +423,29 @@ def create_app(
         start: Annotated[str | None, Query(pattern=DATE_PATTERN)] = None,
         end: Annotated[str | None, Query(pattern=DATE_PATTERN)] = None,
     ) -> dict[str, Any]:
-        if machine_id is not None:
-            registered(machine_id)
-        first, last = day("start", start), day("end", end)
-        if first is not None and last is not None and first > last:
-            raise HTTPException(422, "start must not be after end")
+        first, last = day_range(machine_id, start, end)
         result: dict[str, Any] = from_marts(
             "trends", lambda: marts.trends(marts_dir, machine_id, first, last)
+        )
+        return result
+
+    @app.get(
+        "/api/analytics/sensor-stats",
+        response_model=SensorStats,
+        responses={
+            404: {"description": "Unknown machine"},
+            422: {"description": "Invalid query parameters"},
+            503: {"description": f"{MARTS_MISSING}, or {MARTS_UNAVAILABLE}"},
+        },
+    )
+    def analytics_sensor_stats(
+        machine_id: str | None = None,
+        start: Annotated[str | None, Query(pattern=DATE_PATTERN)] = None,
+        end: Annotated[str | None, Query(pattern=DATE_PATTERN)] = None,
+    ) -> dict[str, Any]:
+        first, last = day_range(machine_id, start, end)
+        result: dict[str, Any] = from_marts(
+            "sensor stats", lambda: marts.sensor_stats(marts_dir, machine_id, first, last)
         )
         return result
 

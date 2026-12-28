@@ -298,6 +298,23 @@ def test_fct_machine_health_has_daily_facts(built: duckdb.DuckDBPyConnection) ->
     assert day1["last_reading_at"] == datetime(2020, 2, 1, 23, 59, 50, tzinfo=UTC)
 
 
+def test_fct_sensor_daily_stats_has_every_sensor_day(built: duckdb.DuckDBPyConnection) -> None:
+    rows = _rows(built, "select * from fct_sensor_daily_stats")
+    assert len(rows) == 2 * 15
+    by_key = {(r["sensor"], r["reading_date"].day): r for r in rows}
+    tp2, comp = by_key["tp2", 1], by_key["comp", 1]
+    assert (tp2["sensor_kind"], comp["sensor_kind"]) == ("analog", "digital")
+    assert (tp2["reading_count"], tp2["min_value"], tp2["max_value"]) == (3, 1.0, 4.0)
+    assert math.isclose(tp2["avg_value"], 7 / 3)
+    assert math.isclose(tp2["stddev_value"], math.sqrt(7 / 3))  # of 1, 2, 4
+    assert (comp["reading_count"], comp["min_value"], comp["max_value"]) == (3, 0.0, 1.0)
+    assert math.isclose(comp["avg_value"], 2 / 3)
+    assert math.isclose(comp["stddev_value"], math.sqrt(1 / 3))  # of 1, 0, 1
+    single = by_key["tp2", 2]
+    assert (single["reading_count"], single["avg_value"]) == (1, 3.0)
+    assert single["stddev_value"] is None
+
+
 def test_fct_anomaly_events_has_one_row_per_anomaly(built: duckdb.DuckDBPyConnection) -> None:
     rows = _rows(built, "select * from fct_anomaly_events order by anomaly_at")
     inside, outside = rows
@@ -325,6 +342,7 @@ MARTS = (
     "dim_machine",
     "fct_sensor_readings",
     "fct_machine_health",
+    "fct_sensor_daily_stats",
     "fct_anomaly_events",
 )
 
