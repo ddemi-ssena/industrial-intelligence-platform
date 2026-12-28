@@ -4,18 +4,30 @@ import asyncio
 from collections.abc import AsyncIterator
 from typing import Any
 
+import pytest
 from iip_api import live
 from redis.exceptions import ConnectionError as RedisConnectionError
 
 IDLE = object()
 
 
-class _Subscription:
-    """Returns the queued items in order. `IDLE` waits `timeout` like an idle channel and returns
-    `None`; `None` returns at once, like an ignored subscribe confirmation."""
+class _Clock:
+    """Replaces the `time` module inside `iip_api.live`; only an idle wait moves it."""
 
-    def __init__(self, *items: Any) -> None:
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+
+class _Subscription:
+    """Returns the queued items in order. `IDLE` moves the clock on by `timeout`, like an idle
+    channel, and returns `None`; `None` returns at once, like an ignored subscribe confirmation."""
+
+    def __init__(self, *items: Any, clock: _Clock | None = None) -> None:
         self.items = list(items)
+        self.clock = clock or _Clock()
 
     async def get_message(
         self, ignore_subscribe_messages: bool = False, timeout: float | None = None
@@ -26,7 +38,7 @@ class _Subscription:
         if isinstance(item, Exception):
             raise item
         if item is IDLE:
-            await asyncio.sleep(timeout or 0)
+            self.clock.now += timeout or 0
             return None
         return item  # type: ignore[no-any-return]
 
@@ -47,9 +59,12 @@ def test_a_message_becomes_one_reading_event() -> None:
     assert chunks == ['event: reading\ndata: {"total_events": 1, "newer": true}\n\n']
 
 
-def test_a_keepalive_is_sent_when_the_channel_is_idle() -> None:
-    chunks = _run(_Subscription(IDLE, IDLE), keepalive_s=0.01)
-    assert chunks == [": keepalive\n\n", ": keepalive\n\n"]
+def test_a_keepalive_is_sent_when_the_channel_is_idle(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = _Clock()
+    monkeypatch.setattr(live, "time", clock)  # not `time.monotonic`: asyncio uses that one
+    chunks = _run(_Subscription(None, IDLE, IDLE, clock=clock), keepalive_s=15.0)
+    assert chunks == [": keepalive\n\n", ": keepalive\n\n"]  # none for the early `None`
+    assert clock.now == 30.0
 
 
 def test_no_keepalive_before_the_interval() -> None:
