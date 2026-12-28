@@ -97,12 +97,28 @@ def check_mongo(client: MongoClient[dict[str, Any]], settings: MongoSettings) ->
         ) from exc
 
 
+def describe(exc: PyMongoError) -> str:
+    """The error without the document: pymongo's text for a server error also holds the refused
+    documents (`op`) and the values a validator checked (`errInfo`), which must not be logged."""
+    if isinstance(exc, BulkWriteError):
+        writes = exc.details.get("writeErrors", [])
+        # A duplicate key is usually harmless, so it must not hide the error that matters.
+        relevant = [e for e in writes if e.get("code") != DUPLICATE_KEY]
+        errors = [*relevant, *exc.details.get("writeConcernErrors", []), *writes]
+        if not errors:
+            return "no error details"
+        return f"code {errors[0].get('code')}: {errors[0].get('errmsg')}"
+    if isinstance(exc, OperationFailure) and exc.details is not None:
+        return f"code {exc.code}: {exc.details.get('errmsg')}"
+    return str(exc)
+
+
 def classify(exc: PyMongoError, what: str) -> TransientError | FatalError:
     """Connection problems and timeouts are retryable (a timed-out write may still have been
     applied, ADR-0002); anything else stops the processor."""
     if isinstance(exc, ConnectionFailure) or exc.timeout:
         return TransientError(f"{what}: MongoDB unavailable or timed out ({type(exc).__name__})")
-    return FatalError(f"{what} failed ({type(exc).__name__}: {exc})")
+    return FatalError(f"{what} failed ({type(exc).__name__}: {describe(exc)})")
 
 
 class Collection(Protocol):
@@ -153,7 +169,7 @@ class MongoStore:
             duplicates_only = errors and all(e.get("code") == DUPLICATE_KEY for e in errors)
             if duplicates_only and not exc.details.get("writeConcernErrors"):
                 return
-            raise FatalError(f"data_quality_logs write failed: {errors[:1]}") from exc
+            raise FatalError(f"data_quality_logs write failed: {describe(exc)}") from exc
         except PyMongoError as exc:
             raise classify(exc, "data_quality_logs write") from exc
 

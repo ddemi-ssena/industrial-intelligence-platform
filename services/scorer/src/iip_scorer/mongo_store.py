@@ -4,7 +4,7 @@ from collections.abc import Sequence
 from typing import Any, Final, Protocol
 
 from iip_processor.loop import FatalError
-from iip_processor.mongo_store import DUPLICATE_KEY, classify
+from iip_processor.mongo_store import DUPLICATE_KEY, classify, describe
 from pymongo.errors import BulkWriteError, PyMongoError
 
 COLLECTION: Final = "machine_events"
@@ -33,8 +33,7 @@ class MongoAnomalies:
             if exc.details.get("writeConcernErrors") or not all(
                 e.get("code") == DUPLICATE_KEY for e in errors
             ):
-                first = [{k: e.get(k) for k in ("code", "errmsg")} for e in errors[:1]]
-                raise FatalError(f"{COLLECTION} insert failed: {first}") from exc
+                raise FatalError(f"{COLLECTION} insert failed: {describe(exc)}") from exc
             return int(exc.details.get("nInserted", 0))
         except PyMongoError as exc:
             raise classify(exc, f"{COLLECTION} insert") from exc

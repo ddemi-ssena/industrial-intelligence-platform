@@ -181,8 +181,17 @@ def test_ledger_store_end_to_end_and_redelivery(db: Database[Doc]) -> None:
 
 
 def test_validator_rejection_is_fatal(db: Database[Doc]) -> None:
-    with pytest.raises(lp.FatalError, match="claim failed"):
-        _backend(db).claim(["not-an-event-id"], A)  # `_id` pattern violation (code 121)
+    with pytest.raises(lp.FatalError, match=r"claim failed.*code 121") as failure:
+        _backend(db).claim(["not-an-event-id"], A)  # `_id` pattern violation
+    assert "not-an-event-id" not in str(failure.value)
+
+
+def test_a_refused_dlq_record_is_not_in_the_error(db: Database[Doc]) -> None:
+    logs = db.create_collection(ms.COLLECTION, validator={"never": {"$exists": True}})
+    record = b'{"stage":"producer","issues":[],"x":"SECRET-VALUE"}'
+    with pytest.raises(lp.FatalError, match="write failed: code 121") as failure:
+        ms.MongoStore(logs).write([lp.DqWrite(dq_entry(record), 0, 0)])
+    assert "SECRET-VALUE" not in str(failure.value)
 
 
 def test_dlq_records_at_and_beyond_the_storage_limits_are_stored(

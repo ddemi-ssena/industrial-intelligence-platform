@@ -163,6 +163,24 @@ def test_other_write_errors_are_fatal(error: Exception) -> None:
         MongoAnomalies(Collection(error)).insert(DOCS)
 
 
+@pytest.mark.parametrize(
+    ("details", "text"),
+    [
+        (
+            {"writeErrors": [{"code": 121, "errmsg": "refused", "op": {"a": "SECRET-VALUE"}}]},
+            "code 121: refused",
+        ),
+        ({"writeConcernErrors": [{"code": 64, "errmsg": "timed out"}]}, "code 64: timed out"),
+    ],
+)
+def test_a_fatal_write_names_the_reason_but_not_the_document(
+    details: dict[str, Any], text: str
+) -> None:
+    with pytest.raises(FatalError) as failure:
+        MongoAnomalies(Collection(BulkWriteError(details))).insert(DOCS)
+    assert str(failure.value) == f"machine_events insert failed: {text}"
+
+
 def test_connection_problems_are_transient() -> None:
     with pytest.raises(TransientError):
         MongoAnomalies(Collection(AutoReconnect("down"))).insert(DOCS)

@@ -238,6 +238,46 @@ def test_other_errors_are_fatal(error: Exception) -> None:
         _store(FakeCollection(error)).write([_write()])
 
 
+SECRET = "SECRET-VALUE"
+REFUSED: dict[str, Any] = {
+    "index": 1,
+    "code": 121,
+    "errmsg": "Document failed validation",
+    "errInfo": {"consideredValue": SECRET},
+    "op": {"sensor_data": {"TP2": SECRET}},
+}
+DUPLICATE: dict[str, Any] = {"index": 0, "code": 11000, "errmsg": "E11000 dup", "op": {"a": SECRET}}
+CONCERN: dict[str, Any] = {"code": 64, "errmsg": "waiting for replication timed out"}
+
+
+@pytest.mark.parametrize(
+    ("details", "text"),
+    [
+        ({"writeErrors": [REFUSED]}, "code 121: Document failed validation"),
+        ({"writeErrors": [DUPLICATE, REFUSED]}, "code 121: Document failed validation"),
+        (
+            {"writeErrors": [DUPLICATE], "writeConcernErrors": [CONCERN]},
+            "code 64: waiting for replication timed out",
+        ),
+        ({"writeErrors": [DUPLICATE]}, "code 11000: E11000 dup"),
+        ({"writeErrors": []}, "no error details"),
+    ],
+    ids=["refused", "duplicate first", "write concern", "only duplicates", "empty"],
+)
+def test_a_bulk_error_is_described_without_its_documents(
+    details: dict[str, Any], text: str
+) -> None:
+    assert ms.describe(BulkWriteError(details)) == text
+
+
+def test_a_refused_dlq_record_is_not_in_the_error() -> None:
+    with pytest.raises(lp.FatalError) as failure:
+        _store(FakeCollection(BulkWriteError({"writeErrors": [REFUSED]}))).write([_write()])
+    assert str(failure.value) == (
+        "data_quality_logs write failed: code 121: Document failed validation"
+    )
+
+
 # ------------------------------------------------------------------ Kafka adapters
 
 
@@ -471,6 +511,20 @@ def test_other_mongo_errors_classify_as_fatal() -> None:
     result = ms.classify(OperationFailure("Document failed validation", code=121), "insert")
     assert isinstance(result, lp.FatalError)
     assert "insert failed (OperationFailure" in str(result)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        BulkWriteError({"writeErrors": [REFUSED]}),
+        OperationFailure("Document failed validation", code=121, details=REFUSED),
+    ],
+)
+def test_classified_errors_name_the_reason_but_not_the_document(error: PyMongoError) -> None:
+    assert str(ms.classify(error, "sensor_readings insert")) == (
+        f"sensor_readings insert failed ({type(error).__name__}: "
+        "code 121: Document failed validation)"
+    )
 
 
 def test_owner_is_unique_per_run_and_names_the_process() -> None:
