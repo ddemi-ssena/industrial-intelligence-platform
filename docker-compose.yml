@@ -3,19 +3,49 @@
 # Profiles (start only what you need; see docs/reports/resources.md for memory):
 #   core      Kafka (+ one-shot kafka-init creating topics), MongoDB (+ one-shot mongo-init
 #             creating collections, validators, indexes), Redis
-#             (M0; app services join in M2/M5)
 #   pipeline  MongoDB (+ mongo-init) + Postgres + Airflow (M3; docs/pipeline.md). No Kafka or
 #             Redis: run `docker compose --profile pipeline up -d` on its own
 #   ml        MLflow tracking server + model registry, with its own Postgres (M4;
 #             docs/mlflow.md): `docker compose --profile ml up -d`
+#   app       the whole live stack in containers: processor, scorer, API and dashboard, plus the
+#             core and ml services they need: `docker compose --profile app up -d`
+#   replay    the producer; never started by `up --profile app`, only on demand:
+#             `docker compose run --rm producer --speed 60 --limit 1000`
 #
 #   cp .env.example .env
 #   docker compose --profile core up -d
 #
 # Every port is bound to 127.0.0.1 so nothing is exposed to your network.
-# Every service has a mem_limit so a runaway container cannot freeze the host.
+# Every service has a mem_limit so a runaway container cannot freeze the host, and rotated logs so
+# `docker compose logs` never fills the disk. services/pipeline/tests/test_compose.py checks this.
 
 name: iip
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
+# Connections of the containerized services. MONGO_PORT and REDIS_PORT in .env are the ports on the
+# host; between containers the ports are always the standard ones.
+x-stores: &stores
+  MONGO_ROOT_USERNAME: ${MONGO_ROOT_USERNAME:?set MONGO_ROOT_USERNAME in .env}
+  MONGO_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:?set MONGO_ROOT_PASSWORD in .env}
+  MONGO_DATABASE: ${MONGO_DATABASE:-iip}
+  MONGO_HOST: mongo
+  MONGO_PORT: "27017"
+  REDIS_HOST: redis
+  REDIS_PORT: "6379"
+
+# The processor and the scorer serve no port. Their loop touches the heartbeat file at every poll,
+# so a hung loop, or one stuck retrying MongoDB, Redis or Kafka, turns unhealthy after a minute.
+x-worker-healthcheck: &worker-healthcheck
+  test: ["CMD", "python", "-c", "import os, sys, time; sys.exit(time.time() - os.stat('/tmp/heartbeat').st_mtime > 60)"]
+  interval: 15s
+  timeout: 10s
+  retries: 3
+  start_period: 60s
 
 # Shared by every Airflow service (pipeline profile). Secrets come from .env; compose stops with
 # a message naming any that is missing. There is no default credential.
@@ -23,6 +53,7 @@ x-airflow-common: &airflow-common
   build: ./infra/compose/airflow
   image: iip-airflow:3.4.1
   profiles: ["pipeline"]
+  logging: *logging
   # The scheduler and the API server need more than compose's default 10 s to shut down; a kill
   # mid-task would leave the extract's temporary file behind.
   stop_grace_period: 30s
@@ -68,7 +99,8 @@ services:
   #   EXTERNAL   localhost:9094  -> for tools/tests running on your Windows host
   kafka:
     image: apache/kafka:4.3.2
-    profiles: ["core"]
+    profiles: ["core", "app", "replay"]
+    logging: *logging
     hostname: kafka
     environment:
       CLUSTER_ID: ${KAFKA_CLUSTER_ID:?set KAFKA_CLUSTER_ID in .env}
@@ -107,7 +139,8 @@ services:
   # topics exist; rerunning `up` is a no-op because creation uses --if-not-exists.
   kafka-init:
     image: apache/kafka:4.3.2
-    profiles: ["core"]
+    profiles: ["core", "app", "replay"]
+    logging: *logging
     depends_on:
       kafka:
         condition: service_healthy
@@ -125,7 +158,8 @@ services:
   # WiredTiger cache is capped explicitly: by default it takes ~50% of (RAM - 1 GB).
   mongo:
     image: mongo:8.0.40
-    profiles: ["core", "pipeline"]
+    profiles: ["core", "pipeline", "app"]
+    logging: *logging
     command: ["--wiredTigerCacheSizeGB", "0.5"]
     environment:
       MONGO_INITDB_ROOT_USERNAME: ${MONGO_ROOT_USERNAME:?set MONGO_ROOT_USERNAME in .env}
@@ -149,7 +183,8 @@ services:
   # credentials from the environment, so they never appear on a command line.
   mongo-init:
     image: mongo:8.0.40
-    profiles: ["core", "pipeline"]
+    profiles: ["core", "pipeline", "app"]
+    logging: *logging
     depends_on:
       mongo:
         condition: service_healthy
@@ -170,7 +205,8 @@ services:
   # silently evicting idempotency markers would break duplicate protection.
   redis:
     image: redis:7.4.12-alpine
-    profiles: ["core"]
+    profiles: ["core", "app"]
+    logging: *logging
     command:
       - redis-server
       - --maxmemory
@@ -196,6 +232,7 @@ services:
   postgres:
     image: postgres:18.7-alpine
     profiles: ["pipeline"]
+    logging: *logging
     environment:
       POSTGRES_USER: airflow
       POSTGRES_DB: airflow
@@ -281,7 +318,8 @@ services:
   # ml profile never touches the pipeline metadata (docs/mlflow.md).
   mlflow-postgres:
     image: postgres:18.7-alpine
-    profiles: ["ml"]
+    profiles: ["ml", "app"]
+    logging: *logging
     environment:
       POSTGRES_USER: mlflow
       POSTGRES_DB: mlflow
@@ -304,7 +342,8 @@ services:
   mlflow:
     build: ./infra/compose/mlflow
     image: iip-mlflow:3.19.0
-    profiles: ["ml"]
+    profiles: ["ml", "app"]
+    logging: *logging
     command:
       - mlflow
       - server
@@ -336,6 +375,145 @@ services:
       retries: 10
       start_period: 30s
     restart: unless-stopped
+
+  # ------------------------------------------------------ app and replay profiles
+  # The services of this repository, one image each (infra/compose/python/Dockerfile). Run each
+  # either here or on the host with `uv run`, not both: two processors would share the work, and
+  # a host API holds port 8100.
+  processor:
+    build: &python-build
+      context: .
+      dockerfile: infra/compose/python/Dockerfile
+      args:
+        SERVICE: processor
+    image: iip-processor
+    profiles: ["app"]
+    logging: *logging
+    init: true
+    environment:
+      <<: *stores
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      IIP_HEARTBEAT_FILE: /tmp/heartbeat
+    depends_on: &worker-depends
+      kafka:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+      mongo:
+        condition: service_healthy
+      mongo-init:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    mem_limit: 256m
+    healthcheck: *worker-healthcheck
+    stop_grace_period: 30s  # finish the current batch
+    restart: unless-stopped
+
+  # Loads iip_anomaly_detector@champion at startup. Before the first training there is none: the
+  # scorer exits with a hint and Docker retries, so it starts by itself once a model is registered.
+  scorer:
+    build:
+      <<: *python-build
+      args:
+        SERVICE: scorer
+    image: iip-scorer
+    profiles: ["app"]
+    logging: *logging
+    init: true
+    environment:
+      <<: *stores
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      IIP_HEARTBEAT_FILE: /tmp/heartbeat
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+    depends_on:
+      <<: *worker-depends
+      mlflow:
+        condition: service_healthy
+    mem_limit: 512m
+    healthcheck: *worker-healthcheck
+    stop_grace_period: 30s
+    restart: unless-stopped
+
+  # http://127.0.0.1:${API_PORT:-8100}. Unhealthy while MongoDB or Redis is down (/api/health
+  # answers 503) and healthy again by itself. Works without MLflow and without marts.
+  api:
+    build:
+      <<: *python-build
+      args:
+        SERVICE: api
+    image: iip-api
+    profiles: ["app"]
+    logging: *logging
+    init: true
+    command: ["--host", "0.0.0.0"]  # inside the container only; published on 127.0.0.1 below
+    environment:
+      <<: *stores
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+      IIP_MARTS_DIR: /app/warehouse/marts
+    volumes:
+      - ./warehouse/marts:/app/warehouse/marts:ro
+    ports:
+      - "127.0.0.1:${API_PORT:-8100}:8100"
+    depends_on:
+      mongo:
+        condition: service_healthy
+      mongo-init:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8100/api/health', timeout=8)"]
+      interval: 15s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    restart: unless-stopped
+
+  # The dashboard on http://127.0.0.1:${FRONTEND_PORT:-8090}; nginx proxies /api to the API.
+  frontend:
+    build: ./frontend
+    image: iip-frontend
+    profiles: ["app"]
+    logging: *logging
+    ports:
+      - "127.0.0.1:${FRONTEND_PORT:-8090}:8080"
+    depends_on:
+      api:
+        condition: service_healthy
+    mem_limit: 64m
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+
+  # Replays the dataset into Kafka and exits, so it has no health check. Options as on the host:
+  # `docker compose run --rm producer --help`. Rows already stored are recognised and skipped.
+  producer:
+    build:
+      <<: *python-build
+      args:
+        SERVICE: producer
+    image: iip-producer
+    profiles: ["replay"]
+    logging: *logging
+    init: true
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+    volumes:
+      - ./data/raw:/app/data/raw:ro
+    depends_on:
+      kafka:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+    mem_limit: 1g  # it loads the whole Parquet file: measured peak 758 MiB
+    stop_grace_period: 30s
+    restart: "no"
 
 volumes:
   kafka-data:

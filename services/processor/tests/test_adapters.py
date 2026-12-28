@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import logging
+import os
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any, Literal
+from pathlib import Path
+from typing import Any, Literal, cast
 
 import pytest
 from confluent_kafka import KafkaError, KafkaException, TopicPartition
@@ -16,6 +18,7 @@ from pymongo import UpdateOne
 from pymongo.errors import (
     AutoReconnect,
     BulkWriteError,
+    ConnectionFailure,
     ExecutionTimeout,
     NetworkTimeout,
     OperationFailure,
@@ -45,6 +48,26 @@ def test_settings_defaults() -> None:
 def test_settings_overrides() -> None:
     settings = ms.settings_from_env({**ENV, "MONGO_PORT": "27018", "MONGO_DATABASE": "other"})
     assert (settings.port, settings.database) == (27018, "other")
+
+
+class DownAdmin:
+    def command(self, _name: str) -> Any:
+        raise ConnectionFailure("no answer")
+
+
+class DownMongo:
+    admin = DownAdmin()
+
+
+def test_mongo_host_defaults_to_the_host_machine_and_follows_the_environment() -> None:
+    assert ms.settings_from_env(ENV).host == "localhost"
+    assert ms.settings_from_env({**ENV, "MONGO_HOST": ""}).host == "localhost"
+    settings = ms.settings_from_env({**ENV, "MONGO_HOST": "mongo"})
+    assert settings.host == "mongo" and "'mongo'" in repr(settings)
+    with ms.make_client(settings) as client:
+        assert client._topology_settings.seeds == {("mongo", 27017)}
+    with pytest.raises(ms.StartupError, match="cannot reach MongoDB at mongo:27017"):
+        ms.check_mongo(cast(Any, DownMongo()), settings)
 
 
 @pytest.mark.parametrize("missing", ["MONGO_ROOT_USERNAME", "MONGO_ROOT_PASSWORD"])
@@ -275,6 +298,23 @@ def test_fetch_converts_messages_and_skips_errors(caplog: pytest.LogCaptureFixtu
         batch = kio.KafkaSource(consumer).fetch(10, 1.0)
     assert batch == [lp.Inbound("sensor.raw", 1, 5, b"k", b"v")]
     assert "consumer error" in caplog.text
+
+
+def test_every_fetch_touches_the_heartbeat_even_without_messages(tmp_path: Path) -> None:
+    beat = tmp_path / "heartbeat"
+    source = kio.KafkaSource(FakeConsumer([]), beat)
+    assert not beat.exists()
+    assert source.fetch(10, 1.0) == []
+    assert beat.exists()
+    os.utime(beat, (0, 0))
+    source.fetch(10, 1.0)
+    assert beat.stat().st_mtime > 0
+
+
+def test_the_heartbeat_file_is_optional() -> None:
+    assert kio.heartbeat_from_env({}) is None
+    assert kio.heartbeat_from_env({"IIP_HEARTBEAT_FILE": ""}) is None
+    assert kio.heartbeat_from_env({"IIP_HEARTBEAT_FILE": "/tmp/beat"}) == Path("/tmp/beat")
 
 
 def test_fetch_raises_on_fatal_consumer_error() -> None:

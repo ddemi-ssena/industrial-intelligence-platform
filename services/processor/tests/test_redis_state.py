@@ -3,11 +3,13 @@
 import socketserver
 import threading
 from collections.abc import Iterator
+from typing import cast
 
 import pytest
 from iip_core import events as ev
 from iip_processor import loop as lp
 from iip_processor import redis_state as rs
+from redis import Redis
 from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import ResponseError
 from redis.exceptions import TimeoutError as RedisTimeoutError
@@ -16,6 +18,19 @@ from redis.exceptions import TimeoutError as RedisTimeoutError
 def test_settings_default_to_port_6379_and_database_0() -> None:
     assert rs.settings_from_env({}) == rs.RedisSettings(6379, 0)
     assert rs.settings_from_env({"REDIS_PORT": "6380"}) == rs.RedisSettings(6380, 0)
+
+
+def test_the_redis_host_follows_the_environment() -> None:
+    assert rs.settings_from_env({"REDIS_HOST": ""}).host == "127.0.0.1"
+    settings = rs.settings_from_env({"REDIS_HOST": "redis"})
+    assert rs.make_client(settings).connection_pool.connection_kwargs["host"] == "redis"
+
+    class Down:
+        def ping(self) -> bool:
+            raise RedisConnectionError("refused")
+
+    with pytest.raises(rs.StartupError, match="cannot reach Redis at redis:6379"):
+        rs.check_redis(cast(Redis, Down()), settings)
 
 
 @pytest.mark.parametrize("port", ["0", "65536", "abc", "-1", "63 79"])
@@ -62,7 +77,7 @@ class _ScriptErrorServer(socketserver.StreamRequestHandler):
 
 @pytest.fixture
 def script_error_server() -> Iterator[socketserver.ThreadingTCPServer]:
-    with socketserver.ThreadingTCPServer((rs.HOST, 0), _ScriptErrorServer) as server:
+    with socketserver.ThreadingTCPServer((rs.DEFAULT_HOST, 0), _ScriptErrorServer) as server:
         server.daemon_threads = True
         threading.Thread(target=server.serve_forever, daemon=True).start()
         yield server

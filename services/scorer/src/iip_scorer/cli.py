@@ -45,8 +45,9 @@ def parse_args(
             "Score sensor.processed with iip_anomaly_detector@champion (resolved once at startup) "
             "and write each anomaly to MongoDB machine_events, Kafka sensor.anomalies and the "
             "Redis anomaly counters, idempotently. Ctrl+C stops cleanly. Settings: "
-            "MLFLOW_TRACKING_URI, MONGO_ROOT_USERNAME / MONGO_ROOT_PASSWORD (MONGO_PORT, "
-            "MONGO_DATABASE optional), REDIS_PORT, KAFKA_BOOTSTRAP_SERVERS; run with "
+            "MLFLOW_TRACKING_URI, MONGO_ROOT_USERNAME / MONGO_ROOT_PASSWORD (MONGO_HOST, "
+            "MONGO_PORT, MONGO_DATABASE optional), REDIS_HOST, REDIS_PORT, "
+            "KAFKA_BOOTSTRAP_SERVERS; run with "
             "`uv run --env-file .env`. Exit 0: stopped cleanly, 1: startup or fatal error, "
             "2: stopped before the last batch was confirmed (the next run scores it again; an "
             "anomaly already stored may stay unpublished, see docs/scorer.md)."
@@ -121,11 +122,11 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
         settings.database,
         COLLECTION,
         TOPIC_ANOMALIES,
-        rs.HOST,
+        redis_settings.host,
         redis_settings.port,
     )
     scorer = Scorer(
-        kio.KafkaSource(consumer),
+        kio.KafkaSource(consumer, kio.heartbeat_from_env(env)),
         kio.KafkaSink(producer, stop),
         MongoAnomalies(mongo[settings.database][COLLECTION]),
         RedisCounters(redis),

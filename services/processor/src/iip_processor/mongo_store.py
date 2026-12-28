@@ -18,6 +18,7 @@ COLLECTION: Final = "data_quality_logs"
 LEDGER: Final = "ingest_ledger"
 READINGS: Final = "sensor_readings"
 LEASE_MS: Final = 60_000
+DEFAULT_HOST: Final = "localhost"  # containers set MONGO_HOST=mongo (docker-compose.yml)
 DEFAULT_PORT: Final = 27017
 DEFAULT_DATABASE: Final = "iip"
 SERVER_SELECTION_TIMEOUT_MS: Final = 5_000
@@ -36,9 +37,13 @@ class MongoSettings:
     password: str
     port: int
     database: str
+    host: str = DEFAULT_HOST
 
     def __repr__(self) -> str:  # never show the password, even in a traceback
-        return f"MongoSettings(username={self.username!r}, port={self.port}, db={self.database!r})"
+        return (
+            f"MongoSettings(username={self.username!r}, host={self.host!r}, port={self.port}, "
+            f"db={self.database!r})"
+        )
 
 
 def settings_from_env(env: Mapping[str, str]) -> MongoSettings:
@@ -57,6 +62,7 @@ def settings_from_env(env: Mapping[str, str]) -> MongoSettings:
         env["MONGO_ROOT_PASSWORD"],
         int(port_text),
         env.get("MONGO_DATABASE") or DEFAULT_DATABASE,
+        env.get("MONGO_HOST") or DEFAULT_HOST,
     )
 
 
@@ -64,7 +70,7 @@ def make_client(
     settings: MongoSettings, appname: str = "iip-processor"
 ) -> MongoClient[dict[str, Any]]:
     return MongoClient(
-        "localhost",
+        settings.host,
         settings.port,
         username=settings.username,
         password=settings.password,
@@ -81,7 +87,7 @@ def check_mongo(client: MongoClient[dict[str, Any]], settings: MongoSettings) ->
         client.admin.command("ping")
     except ConnectionFailure as exc:
         raise StartupError(
-            f"cannot reach MongoDB at localhost:{settings.port} ({type(exc).__name__}); "
+            f"cannot reach MongoDB at {settings.host}:{settings.port} ({type(exc).__name__}); "
             f"{START_HINT}"
         ) from exc
     except OperationFailure as exc:

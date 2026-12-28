@@ -14,15 +14,20 @@ uv run --env-file .env iip-api --port 8101
 cd frontend && npm run dev                  # dashboard on http://localhost:5173, proxies /api
 ```
 
+Or in a container, with the dashboard on http://127.0.0.1:8090: `docker compose --profile app up -d`
+([docker-compose.md](concepts/docker-compose.md)).
+
 - **Port:** the default is 8100, not 8000. On the development machine, SSE responses on port 8000
   arrived only after about 15 s even with the opening comment, while other ports answered at
   once. An antivirus web traffic scan is the likely cause; it was not confirmed. If the
   stream on another port stays at "Connecting…", try `--port` with another port and change
   `frontend/vite.config.ts` to match.
-- **Address:** it binds to `127.0.0.1` only. There is no auth and no CORS, because the Vite dev
-  and preview servers proxy `/api`, so the dashboard is same-origin.
-- **Settings:** `MONGO_ROOT_USERNAME` and `MONGO_ROOT_PASSWORD` are required. `MONGO_PORT`,
-  `MONGO_DATABASE`, `REDIS_PORT`, `IIP_MARTS_DIR` (the mart exports, default `warehouse/marts`)
+- **Address:** it binds to `127.0.0.1` unless `--host` says otherwise. There is no auth, so do not
+  expose it: the container binds to all of its own interfaces, but compose publishes the port on
+  `127.0.0.1`. There is no CORS either, because the Vite servers and the container's nginx proxy
+  `/api`, so the dashboard is same-origin.
+- **Settings:** `MONGO_ROOT_USERNAME` and `MONGO_ROOT_PASSWORD` are required. `MONGO_HOST`, `MONGO_PORT`,
+  `MONGO_DATABASE`, `REDIS_HOST`, `REDIS_PORT`, `IIP_MARTS_DIR` (the mart exports, default `warehouse/marts`)
   and `MLFLOW_TRACKING_URI` (the `ml` profile's registry) are optional. Invalid settings exit 1
   with a hint. The password never appears in a log line.
 - **Dependencies down:** the API starts even when Redis or MongoDB is down; `/api/health` then

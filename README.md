@@ -68,6 +68,13 @@ uv run --env-file .env iip-api                 # machines, readings, anomalies, 
 cd frontend && npm run dev                     # /, /machines/<id>, /anomalies, /analytics; proxies /api
 docker compose --profile core down
 
+# Or run the whole live stack in containers instead of the uv and npm commands above
+# (docs/concepts/docker-compose.md); the first start builds the images
+docker compose --profile app up -d             # core + MLflow + processor, scorer, API, dashboard
+docker compose --profile app ps                # every service "healthy"; dashboard on http://127.0.0.1:8090
+docker compose run --rm producer --speed 60 --limit 1000   # replay on demand
+docker compose --profile app down              # the data stays in the volumes
+
 # ELT (docs/pipeline.md): Airflow on http://127.0.0.1:8080 (login admin, password from .env)
 docker compose --profile pipeline up -d        # MongoDB + Postgres + Airflow; no Kafka/Redis
 docker compose exec airflow-scheduler airflow dags trigger iip_elt   # extract + dbt + gate; after unpausing
@@ -108,7 +115,7 @@ docker compose --profile ml down
 | `dbt/` | dbt-duckdb models: staging and intermediate (docs/pipeline.md) |
 | `airflow/` | Airflow DAGs (M3) |
 | `frontend/` | React + TypeScript dashboard |
-| `infra/compose/` | Container init scripts (topics, collections, indexes) and the Airflow and MLflow images |
+| `infra/compose/` | Container init scripts (topics, collections, indexes) and the Airflow, MLflow and Python service images |
 | `scripts/` | One-off CLIs, e.g. `download_dataset.py` |
 | `data/`, `warehouse/` | Local data, not committed. Only `data/reference/` is versioned. |
 | `docs/` | ADRs, concept guides, [event schema](docs/event-schema.md), [MongoDB collections](docs/mongodb.md), [reports](docs/reports/README.md) |

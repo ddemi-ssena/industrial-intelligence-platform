@@ -17,7 +17,8 @@ from redis.retry import Retry
 
 from iip_processor.loop import FatalError, TransientError
 
-HOST: Final = "127.0.0.1"  # compose binds Redis to 127.0.0.1; "localhost" tries IPv6 first (2 s)
+# Compose binds Redis to 127.0.0.1; "localhost" tries IPv6 first (2 s). Containers set REDIS_HOST.
+DEFAULT_HOST: Final = "127.0.0.1"
 DEFAULT_PORT: Final = 6379
 SOCKET_TIMEOUT_S: Final = 5.0
 PROCESSOR_CLIENT: Final = "iip-processor"  # the rebuild refuses to run while it is connected
@@ -66,19 +67,20 @@ class StartupError(Exception):
 class RedisSettings:
     port: int
     db: int = 0  # live tests use database 15; the processor always uses 0
+    host: str = DEFAULT_HOST
 
 
 def settings_from_env(env: Mapping[str, str]) -> RedisSettings:
-    """Read `REDIS_PORT` (default 6379); raises `ValueError` when it is not a port number."""
+    """Read `REDIS_HOST` and `REDIS_PORT`; raises `ValueError` when the port is not a number."""
     port_text = env.get("REDIS_PORT") or str(DEFAULT_PORT)
     if not port_text.isdigit() or not 0 < int(port_text) < 65536:
         raise ValueError(f"REDIS_PORT must be a port number, got {port_text!r}")
-    return RedisSettings(int(port_text))
+    return RedisSettings(int(port_text), host=env.get("REDIS_HOST") or DEFAULT_HOST)
 
 
 def make_client(settings: RedisSettings, client_name: str = PROCESSOR_CLIENT) -> Redis:
     return Redis(
-        host=HOST,
+        host=settings.host,
         port=settings.port,
         db=settings.db,
         socket_timeout=SOCKET_TIMEOUT_S,
@@ -95,7 +97,8 @@ def check_redis(client: Redis, settings: RedisSettings) -> None:
         client.ping()
     except (RedisConnectionError, RedisTimeoutError) as exc:
         raise StartupError(
-            f"cannot reach Redis at {HOST}:{settings.port} ({type(exc).__name__}); {START_HINT}"
+            f"cannot reach Redis at {settings.host}:{settings.port} ({type(exc).__name__}); "
+            f"{START_HINT}"
         ) from exc
 
 

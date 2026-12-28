@@ -21,6 +21,9 @@ uv run --env-file .env iip-processor    # in another terminal: fills sensor.proc
 uv run --env-file .env iip-scorer       # Ctrl+C stops cleanly
 ```
 
+Or run everything in containers: `docker compose --profile app up -d`
+([docker-compose.md](concepts/docker-compose.md)).
+
 It needs `MLFLOW_TRACKING_URI`, the `MONGO_*` settings and `REDIS_PORT` from `.env`. The champion
 must exist: train it with `scripts/train_anomaly_models.py` ([mlflow.md](mlflow.md)). Running the
 core and `ml` profiles together is the streaming scenario plus MLflow; its memory is recorded in

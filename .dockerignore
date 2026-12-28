@@ -1,0 +1,11 @@
+# Allow-list for the Python service images (infra/compose/python/Dockerfile): only the workspace
+# reaches the build, never .env, data/, warehouse/ or a local virtualenv.
+*
+!pyproject.toml
+!uv.lock
+!packages
+!services
+!ml
+**/__pycache__
+**/tests
+**/.env*

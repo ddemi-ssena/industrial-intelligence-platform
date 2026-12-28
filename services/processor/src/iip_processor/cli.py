@@ -19,6 +19,7 @@ from iip_processor.kafka_io import (
     KafkaSource,
     StartupError,
     check_topics,
+    heartbeat_from_env,
     make_consumer,
     make_producer,
 )
@@ -35,7 +36,6 @@ from iip_processor.mongo_store import (
 )
 from iip_processor.mongo_store import StartupError as MongoStartupError
 from iip_processor.persistence import LedgerStore
-from iip_processor.redis_state import HOST as REDIS_HOST
 from iip_processor.redis_state import RedisLiveState, check_redis
 from iip_processor.redis_state import StartupError as RedisStartupError
 from iip_processor.redis_state import make_client as make_redis_client
@@ -58,7 +58,8 @@ def parse_args(
             "(idempotently, through ingest_ledger), publish them to sensor.processed, reject to "
             "sensor.dlq, and record every DLQ message in data_quality_logs. Ctrl+C stops cleanly. "
             "MongoDB credentials come from MONGO_ROOT_USERNAME / MONGO_ROOT_PASSWORD "
-            "(MONGO_PORT, MONGO_DATABASE optional); run with `uv run --env-file .env`."
+            "(MONGO_HOST, MONGO_PORT, MONGO_DATABASE optional), Redis from REDIS_HOST / REDIS_PORT "
+            "(optional); run with `uv run --env-file .env`."
         ),
     )
     parser.add_argument(
@@ -144,14 +145,14 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
         settings.database,
         LEDGER,
         owner,
-        REDIS_HOST,
+        redis_settings.host,
         redis_settings.port,
         TOPIC_PROCESSED,
         settings.database,
         COLLECTION,
     )
     processor = Processor(
-        KafkaSource(consumer),
+        KafkaSource(consumer, heartbeat_from_env(env)),
         KafkaSink(producer, stop),
         MongoStore(database[COLLECTION]),
         LedgerStore(

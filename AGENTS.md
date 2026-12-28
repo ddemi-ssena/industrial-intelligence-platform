@@ -95,6 +95,12 @@ Run Python commands from the repo root and frontend commands from `frontend/`.
 
 **Infrastructure**
 
+- Run the whole live stack in containers: `docker compose --profile app up -d` (core and `ml`
+  services plus the processor, scorer, API on http://127.0.0.1:8100 and dashboard on
+  http://127.0.0.1:8090; `--build` after a code change; stop the host-run API first; the scorer
+  restarts until a champion is trained; see `docs/concepts/docker-compose.md`)
+- Replay through the producer container: `docker compose run --rm producer --speed 60 --limit 1000`
+  (profile `replay`, never started by `up`; same options as `iip-producer`)
 - Start core services (Kafka, MongoDB, Redis): `docker compose --profile core up -d`
   (the one-shot `kafka-init` service creates the Kafka topics, and `mongo-init` creates the
   MongoDB collections, validators and indexes; re-run it with
@@ -174,7 +180,7 @@ Run Python commands from the repo root and frontend commands from `frontend/`.
   and a tiny anomaly-model training under throwaway `iip_test_*` names, each loaded back by alias,
   then deleted; skipped without `MLFLOW_TRACKING_URI`)
 - Stop: `docker compose --profile core down` (and `docker compose --profile pipeline down`,
-  `docker compose --profile ml down`)
+  `docker compose --profile ml down`, `docker compose --profile app down`)
 - Validate compose file: `docker compose config -q`
 
 There is no single combined Verify command yet; run `uv run poe check` and the

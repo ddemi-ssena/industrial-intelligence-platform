@@ -123,6 +123,17 @@ def test_settings_read_the_env_and_hide_the_password() -> None:
     assert SECRET not in repr(settings)
 
 
+def test_the_hosts_default_to_this_machine_and_follow_the_environment() -> None:
+    for env in (ENV, {**ENV, "REDIS_HOST": "", "MONGO_HOST": ""}):
+        settings = st.settings_from_env(env)
+        assert (settings.redis_host, settings.mongo_host) == ("127.0.0.1", "localhost")
+    settings = st.settings_from_env({**ENV, "REDIS_HOST": "redis", "MONGO_HOST": "mongo"})
+    assert st.make_redis(settings).connection_pool.connection_kwargs["host"] == "redis"
+    assert st.make_async_redis(settings).connection_pool.connection_kwargs["host"] == "redis"
+    with st.make_mongo(settings) as mongo:
+        assert mongo._topology_settings.seeds == {("mongo", 27017)}
+
+
 def test_the_marts_folder_defaults_to_the_warehouse_and_follows_iip_marts_dir() -> None:
     assert st.settings_from_env(ENV).marts_dir == Path("warehouse/marts")
     assert st.settings_from_env({**ENV, "IIP_MARTS_DIR": "/tmp/m"}).marts_dir == Path("/tmp/m")
@@ -167,6 +178,16 @@ def test_the_cli_sets_fast_mlflow_defaults_only_when_absent(
     response = TestClient(apps[0]).get("/api/models/performance")
     if uri is None:
         assert response.json()["detail"].startswith("model registry not configured")
+
+
+def test_the_api_binds_to_this_machine_unless_told_otherwise(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    hosts: list[str] = []
+    monkeypatch.setattr("uvicorn.run", lambda _app, *, host, **_: hosts.append(host))
+    assert cli.main([], ENV) == 0
+    assert cli.main(["--host", "0.0.0.0"], ENV) == 0
+    assert hosts == ["127.0.0.1", "0.0.0.0"]
 
 
 def test_the_port_option_rejects_a_non_port() -> None:

@@ -4,7 +4,8 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
+from pathlib import Path
 from typing import Any, Final, Literal, Protocol
 
 from confluent_kafka import Consumer, KafkaError, KafkaException, Message, Producer, TopicPartition
@@ -82,6 +83,12 @@ def make_producer(bootstrap_servers: str) -> Producer:
     )
 
 
+def heartbeat_from_env(env: Mapping[str, str]) -> Path | None:
+    """The `IIP_HEARTBEAT_FILE` path; unset (host runs) means no heartbeat file."""
+    text = env.get("IIP_HEARTBEAT_FILE")
+    return Path(text) if text else None
+
+
 class MetadataClient(Protocol):
     def list_topics(self, *, timeout: float) -> Any: ...  # confluent_kafka types it as Any
 
@@ -119,12 +126,18 @@ def _transient(error: KafkaError) -> bool:
 
 
 class KafkaSource:
-    """Fetches batches and commits explicit offsets synchronously."""
+    """Fetches batches and commits explicit offsets synchronously.
 
-    def __init__(self, consumer: ConsumerClient) -> None:
+    Each fetch touches `heartbeat` when one is given: the container health check reads its age, so
+    a loop that hangs, or keeps retrying MongoDB, Redis or Kafka, turns unhealthy."""
+
+    def __init__(self, consumer: ConsumerClient, heartbeat: Path | None = None) -> None:
         self._consumer = consumer
+        self._heartbeat = heartbeat
 
     def fetch(self, max_messages: int, timeout: float) -> list[Inbound]:
+        if self._heartbeat is not None:
+            self._heartbeat.touch()
         batch = []
         for message in self._consumer.consume(max_messages, timeout):
             error = message.error()

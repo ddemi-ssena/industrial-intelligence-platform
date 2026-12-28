@@ -16,8 +16,10 @@ from redis.asyncio.retry import Retry as AsyncRetry
 from redis.backoff import NoBackoff
 from redis.retry import Retry
 
-REDIS_HOST: Final = "127.0.0.1"  # compose binds to 127.0.0.1; "localhost" tries IPv6 first (2 s)
-MONGO_HOST: Final = "localhost"
+# Compose binds Redis to 127.0.0.1; "localhost" tries IPv6 first (2 s). Containers set REDIS_HOST
+# and MONGO_HOST.
+DEFAULT_REDIS_HOST: Final = "127.0.0.1"
+DEFAULT_MONGO_HOST: Final = "localhost"
 DEFAULT_REDIS_PORT: Final = 6379
 DEFAULT_MONGO_PORT: Final = 27017
 DEFAULT_DATABASE: Final = "iip"
@@ -37,11 +39,14 @@ class Settings:
     redis_db: int = 0  # live tests use database 15
     marts_dir: Path = DEFAULT_MARTS_DIR
     mlflow_tracking_uri: str | None = None  # unset: /api/models/performance answers 503
+    redis_host: str = DEFAULT_REDIS_HOST
+    mongo_host: str = DEFAULT_MONGO_HOST
 
     def __repr__(self) -> str:  # never show the password, even in a traceback
         return (
-            f"Settings(redis_port={self.redis_port}, redis_db={self.redis_db}, "
-            f"mongo_username={self.mongo_username!r}, mongo_port={self.mongo_port}, "
+            f"Settings(redis_host={self.redis_host!r}, redis_port={self.redis_port}, "
+            f"redis_db={self.redis_db}, mongo_username={self.mongo_username!r}, "
+            f"mongo_host={self.mongo_host!r}, mongo_port={self.mongo_port}, "
             f"mongo_database={self.mongo_database!r}, marts_dir={str(self.marts_dir)!r}, "
             f"mlflow_tracking_uri={self.mlflow_tracking_uri!r})"
         )
@@ -67,12 +72,14 @@ def settings_from_env(env: Mapping[str, str]) -> Settings:
         mongo_database=env.get("MONGO_DATABASE") or DEFAULT_DATABASE,
         marts_dir=Path(env.get("IIP_MARTS_DIR") or DEFAULT_MARTS_DIR),
         mlflow_tracking_uri=env.get("MLFLOW_TRACKING_URI", "").strip() or None,
+        redis_host=env.get("REDIS_HOST") or DEFAULT_REDIS_HOST,
+        mongo_host=env.get("MONGO_HOST") or DEFAULT_MONGO_HOST,
     )
 
 
 def make_redis(settings: Settings) -> Redis:
     return Redis(
-        host=REDIS_HOST,
+        host=settings.redis_host,
         port=settings.redis_port,
         db=settings.redis_db,
         socket_timeout=TIMEOUT_S,
@@ -85,7 +92,7 @@ def make_redis(settings: Settings) -> Redis:
 def make_async_redis(settings: Settings) -> AsyncRedis:
     # No socket timeout: a subscriber legitimately waits for minutes between messages.
     return AsyncRedis(
-        host=REDIS_HOST,
+        host=settings.redis_host,
         port=settings.redis_port,
         db=settings.redis_db,
         socket_connect_timeout=TIMEOUT_S,
@@ -96,7 +103,7 @@ def make_async_redis(settings: Settings) -> AsyncRedis:
 
 def make_mongo(settings: Settings) -> MongoClient[dict[str, Any]]:
     return MongoClient(
-        MONGO_HOST,
+        settings.mongo_host,
         settings.mongo_port,
         username=settings.mongo_username,
         password=settings.mongo_password,
