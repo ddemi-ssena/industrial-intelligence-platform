@@ -65,7 +65,7 @@ uv run --env-file .env iip-load-events         # failure intervals into machine_
 
 # Live API and dashboard (docs/api.md): API on http://127.0.0.1:8100, dashboard on :5173
 uv run --env-file .env iip-api                 # machines, readings, anomalies, analytics, models, stream
-cd frontend && npm run dev                     # Overview at /, machine at /machines/<id>; proxies /api
+cd frontend && npm run dev                     # pages /, /machines/<id>, /anomalies; proxies /api
 docker compose --profile core down
 
 # ELT (docs/pipeline.md): Airflow on http://127.0.0.1:8080 (login admin, password from .env)

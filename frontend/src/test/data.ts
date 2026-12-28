@@ -1,4 +1,5 @@
 // Sample API bodies shared by the tests (shapes from docs/api.md).
+import type { AnomalyRecord, ModelPerformance } from '../anomalyApi'
 import type { MachineStatus } from '../liveApi'
 import type { MachineDetail, ReadingsPage } from '../machineApi'
 import type { TrendDay } from '../overviewApi'
@@ -89,4 +90,49 @@ export function trendDay(date: string, overrides: Partial<TrendDay> = {}): Trend
     comp_on_ratio: 0.8,
     ...overrides,
   }
+}
+
+export function anomalyRecord(
+  id: string,
+  timestamp: string,
+  overrides: Partial<AnomalyRecord> = {},
+): AnomalyRecord {
+  return {
+    anomaly_id: `anomaly:${id}`,
+    event_id: id,
+    machine_id: MACHINE,
+    timestamp,
+    score: 0.7312,
+    model_name: 'iip_anomaly_detector',
+    model_version: '1',
+    sensors: { TP2: -0.012, COMP: 1 },
+    ...overrides,
+  }
+}
+
+export const PERFORMANCE: ModelPerformance = {
+  model_name: 'iip_anomaly_detector',
+  champion_version: '1',
+  versions: [
+    {
+      version: '2',
+      aliases: [],
+      is_champion: false,
+      status: 'READY',
+      created_at: '2026-12-25T12:20:50.934Z',
+      run_id: 'run-2',
+      family: 'lof',
+      metrics: { event_recall: 1, false_positive_rate: 0.081, threshold: null },
+    },
+    {
+      version: '1',
+      aliases: ['champion'],
+      is_champion: true,
+      status: 'READY',
+      created_at: '2026-12-25T12:18:16.407Z',
+      run_id: 'run-1',
+      family: 'isolation_forest',
+      metrics: { event_recall: 1, false_positive_rate: 0.00798, threshold: 0.6997 },
+    },
+  ],
 }

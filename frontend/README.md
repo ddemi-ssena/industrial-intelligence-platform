@@ -20,12 +20,13 @@ The dev and preview servers proxy `/api` to the API on http://127.0.0.1:8100 (`u
 ## Pages
 
 Routing uses `react-router` with real paths; `vite dev` and `vite preview` serve `index.html` for
-any path. Features 24-25 add `/anomalies` and `/analytics`.
+any path. Feature 25 adds `/analytics`.
 
 | Path | Page |
 |---|---|
 | `/` | Overview |
 | `/machines/:machineId` | Machine Monitoring (the nav's "Machine" link opens `METROPT_COMPRESSOR_01`; the Overview links each machine name) |
+| `/anomalies` | Anomaly Detection |
 | anything else | Page not found, with a link back to the Overview |
 
 ### Overview (`/`)
@@ -72,3 +73,23 @@ text only and encoded in every API URL.
   link back to the Overview.
 - **States:** every section has its own loading, empty and error state with Retry. A failed "Load
   older readings" keeps the rows already shown.
+
+### Anomaly Detection (`/anomalies`)
+
+One `/api/stream` connection. The list is live; the trends come from the marts.
+
+| Section | Reads | Live updates |
+|---|---|---|
+| Anomalies | `/api/anomalies?order=desc&limit=50`, "Load older anomalies" with the opaque `next_cursor`; `/api/machines` for names and the Simulated label | `anomaly` events merged in; the first page refetched and merged on every (re)connect |
+| Sensor context | the selected anomaly's `sensors` (a live event's `sensor_data`), with a link to its machine page | follows the list |
+| Model | `/api/models/performance`: the champion and every version with event recall, false positive rate and threshold | none; Retry reads the registry again |
+| Anomaly trends | `/api/analytics/trends?machine_id=` (marts): anomalies per day, failure-window days hatched | none |
+
+- **Order:** one merge (`mergeAnomalies`) de-duplicates by `anomaly_id` and keeps the API's order,
+  reading time then `anomaly_id`, newest first, so live events and refetches never drop the older
+  pages already loaded.
+- **Champion:** a row whose model version is the registry's champion says "(champion)". Scores
+  from different versions are not comparable.
+- **States:** without `MLFLOW_TRACKING_URI` the model section says so instead of failing; every
+  section has its own loading, empty and error state with Retry, and a failed "Load older
+  anomalies" keeps the rows already shown.

@@ -1,6 +1,7 @@
-// The dashboard shell: title, main navigation, the replay note and the routes. Features 24-25
-// add /anomalies and /analytics, and their links in the navigation.
+// The dashboard shell: title, main navigation, the replay note and the routes. Feature 25 adds
+// /analytics and its link in the navigation.
 import { Link, NavLink, Route, Routes } from 'react-router'
+import AnomaliesPage from './AnomaliesPage'
 import { MACHINE_ID } from './liveApi'
 import { MachineRoute } from './MachineMonitoring'
 import Overview from './Overview'
@@ -31,6 +32,9 @@ function App() {
             <li>
               <NavLink to={`/machines/${MACHINE_ID}`}>Machine</NavLink>
             </li>
+            <li>
+              <NavLink to="/anomalies">Anomalies</NavLink>
+            </li>
           </ul>
         </nav>
       </header>
@@ -41,6 +45,7 @@ function App() {
         <Routes>
           <Route path="/" element={<Overview />} />
           <Route path="/machines/:machineId" element={<MachineRoute />} />
+          <Route path="/anomalies" element={<AnomaliesPage />} />
           <Route path="*" element={<NotFound />} />
         </Routes>
       </main>
