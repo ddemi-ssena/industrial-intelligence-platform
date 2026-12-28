@@ -474,17 +474,20 @@ def test_sink_gives_up_on_full_queue_when_stopped() -> None:
     assert sink.send("sensor.raw", b"k", b"v", lambda _e: None) is False
 
 
-def test_sink_stops_cleanly_when_the_producer_refuses_a_message() -> None:
-    sink = kio.KafkaSink(FakeProducer(refuse=KafkaError(KafkaError.MSG_SIZE_TOO_LARGE)), FakeStop())
-    with pytest.raises(lp.FatalError, match=r"produce to sensor\.dlq refused"):
+@pytest.mark.parametrize(
+    ("error", "reason"),
+    [
+        (KafkaError(KafkaError.MSG_SIZE_TOO_LARGE), "MSG_SIZE_TOO_LARGE"),
+        (KafkaError(KafkaError._TRANSPORT, retriable=True), "_TRANSPORT"),
+    ],
+    ids=["permanent", "retriable"],
+)
+def test_sink_stops_cleanly_when_the_producer_refuses_a_message(
+    error: KafkaError, reason: str
+) -> None:
+    sink = kio.KafkaSink(FakeProducer(refuse=error), FakeStop())
+    with pytest.raises(lp.FatalError, match=rf"produce to sensor\.dlq refused: .*{reason}"):
         sink.send("sensor.dlq", None, b"v" * 10, lambda _e: None)
-
-
-def test_sink_reports_a_retriable_produce_error_as_transient() -> None:
-    transport = KafkaError(KafkaError._TRANSPORT, retriable=True)
-    sink = kio.KafkaSink(FakeProducer(refuse=transport), FakeStop())
-    with pytest.raises(lp.TransientError):
-        sink.send("sensor.dlq", None, b"v", lambda _e: None)
 
 
 def test_consumer_commits_manually_with_cooperative_assignment() -> None:

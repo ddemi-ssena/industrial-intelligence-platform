@@ -2,11 +2,14 @@ import json
 import logging
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from typing import Any
 
 import pytest
+from confluent_kafka import KafkaError, KafkaException
 from iip_core import events as ev
 from iip_core.processing import dq_entry, process_raw
 from iip_processor import loop as lp
+from iip_processor.kafka_io import KafkaSink
 
 MACHINE = ev.DEFAULT_MACHINE_ID
 KEY = MACHINE.encode()
@@ -285,6 +288,25 @@ def test_failed_delivery_is_retried_before_commit() -> None:
     assert h.sent[2] == h.sent[1]  # only the failed message is resent
     assert result.stats.retries == 1
     assert h.now >= lp.BACKOFF_START_S
+
+
+class RefusingClient:
+    def produce(self, topic: str, *, value: bytes, key: bytes | None, on_delivery: Any) -> None:
+        raise KafkaException(KafkaError(KafkaError._TRANSPORT, retriable=True))
+
+    def poll(self, timeout: float) -> int:
+        return 0
+
+    def flush(self, timeout: float) -> int:
+        return 0
+
+
+def test_a_refused_produce_stops_the_run_without_committing() -> None:
+    h = Harness([[_raw(0, _valid(0))]])
+    processor = lp.Processor(h, KafkaSink(RefusingClient(), h), h, h, h, h.clock)
+    with pytest.raises(lp.FatalError, match=r"produce to sensor\.processed refused"):
+        processor.run()
+    assert h.commits == []
 
 
 def test_unreported_delivery_counts_as_unconfirmed() -> None:
