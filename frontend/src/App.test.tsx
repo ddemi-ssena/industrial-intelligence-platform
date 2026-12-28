@@ -54,4 +54,14 @@ describe('App', () => {
       }),
     ).not.toHaveAttribute('aria-current')
   })
+
+  it('links the Machine page in the navigation and marks it current there', () => {
+    renderAt('/machines/METROPT_COMPRESSOR_01')
+    const link = within(screen.getByRole('navigation', { name: 'Main' })).getByRole('link', {
+      name: 'Machine',
+    })
+    expect(link).toHaveAttribute('href', '/machines/METROPT_COMPRESSOR_01')
+    expect(link).toHaveAttribute('aria-current', 'page')
+    expect(screen.getByText('Loading the machine…')).toBeInTheDocument()
+  })
 })

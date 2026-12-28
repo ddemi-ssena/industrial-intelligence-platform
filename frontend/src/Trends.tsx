@@ -2,16 +2,14 @@
 // anomaly counts. Fetched once; marts change only when the ELT chain runs, never on a stream event.
 import { useCallback, useEffect, useState } from 'react'
 import { BarChart, LineChart } from './charts'
-import { errorMessage, HttpError, MACHINE_ID } from './liveApi'
-import { fetchTrends, type Trends as TrendsBody } from './overviewApi'
+import { errorMessage, MACHINE_ID } from './liveApi'
+import { fetchTrends, isNotBuilt, type Trends as TrendsBody } from './overviewApi'
 
 type Load =
   | { kind: 'loading' }
   | { kind: 'not-built' }
   | { kind: 'error'; message: string }
   | { kind: 'ready'; trends: TrendsBody }
-
-const NOT_BUILT = 'analytics not built; run the ELT chain'
 
 export default function Trends({ machineId = MACHINE_ID }: { machineId?: string }) {
   const [load, setLoad] = useState<Load>({ kind: 'loading' })
@@ -20,11 +18,10 @@ export default function Trends({ machineId = MACHINE_ID }: { machineId?: string 
     () =>
       fetchTrends(machineId).then(
         (trends) => setLoad({ kind: 'ready', trends }),
-        (error: unknown) => {
-          const notBuilt =
-            error instanceof HttpError && error.status === 503 && error.message.endsWith(NOT_BUILT)
-          setLoad(notBuilt ? { kind: 'not-built' } : { kind: 'error', message: errorMessage(error) })
-        },
+        (error: unknown) =>
+          setLoad(
+            isNotBuilt(error) ? { kind: 'not-built' } : { kind: 'error', message: errorMessage(error) },
+          ),
       ),
     [machineId],
   )

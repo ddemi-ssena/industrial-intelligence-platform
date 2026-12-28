@@ -17,6 +17,7 @@ export type MachineStatus = {
   machine_id: string
   status: 'online' | 'offline'
   total_events: number
+  anomaly_count: number
   last_update: string | null
   latest_reading: Reading | null
 }
@@ -71,12 +72,17 @@ export async function getJson<T>(url: string): Promise<T> {
   return (await response.json()) as T
 }
 
+/** A sensor value: digital ones and whole numbers as they are, analog ones to 3 decimals. */
+export function formatValue(value: number): string {
+  return Number.isInteger(value) ? String(value) : value.toFixed(3)
+}
+
 export function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
 export function fetchStatus(machineId = MACHINE_ID): Promise<MachineStatus> {
-  return getJson<MachineStatus>(`/api/machines/${machineId}/status`)
+  return getJson<MachineStatus>(`/api/machines/${encodeURIComponent(machineId)}/status`)
 }
 
 export function applyDelta(status: MachineStatus, delta: Delta, now: string): MachineStatus {

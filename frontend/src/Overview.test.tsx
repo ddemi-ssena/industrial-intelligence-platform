@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen } from '@testing-library/react'
+import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import Overview from './Overview'
 import { delta, STATUS } from './test/data'
@@ -13,7 +14,7 @@ afterEach(() => {
 describe('Overview: live machine status', () => {
   it('shows loading, then the values, on one stream', async () => {
     const fetchMock = stubApi({ [STATUS_URL]: json(STATUS) })
-    render(<Overview />)
+    render(<Overview />, { wrapper: MemoryRouter })
     expect(screen.getByText('Loading status…')).toBeInTheDocument()
     expect(await screen.findByText('73,306')).toBeInTheDocument()
     expect(screen.getByText('online')).toBeInTheDocument()
@@ -26,7 +27,7 @@ describe('Overview: live machine status', () => {
     stubApi({
       [STATUS_URL]: json({ ...STATUS, status: 'offline', total_events: 0, latest_reading: null }),
     })
-    render(<Overview />)
+    render(<Overview />, { wrapper: MemoryRouter })
     expect(await screen.findByText(/No readings yet/)).toBeInTheDocument()
     expect(screen.getByText('offline')).toBeInTheDocument()
   })
@@ -37,7 +38,7 @@ describe('Overview: live machine status', () => {
       [STATUS_URL]: () =>
         ++calls === 1 ? json({ detail: 'live state unavailable' }, 503) : json(STATUS),
     })
-    render(<Overview />)
+    render(<Overview />, { wrapper: MemoryRouter })
     expect(await screen.findByRole('alert')).toHaveTextContent('HTTP 503: live state unavailable')
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
     expect(await screen.findByText('73,306')).toBeInTheDocument()
@@ -46,7 +47,7 @@ describe('Overview: live machine status', () => {
 
   it('applies a live delta and refetches when the stream connects', async () => {
     const fetchMock = stubApi({ [STATUS_URL]: json(STATUS) })
-    render(<Overview />)
+    render(<Overview />, { wrapper: MemoryRouter })
     await screen.findByText('73,306')
     await act(async () => FakeEventSource.latest().open())
     expect(screen.getByRole('status')).toHaveTextContent('Live stream connected')
@@ -64,7 +65,7 @@ describe('Overview: live machine status', () => {
       [STATUS_URL]: () =>
         ++calls === 1 ? json(STATUS) : new Promise<Response>((resolve) => (release = resolve)),
     })
-    render(<Overview />)
+    render(<Overview />, { wrapper: MemoryRouter })
     await screen.findByText('73,306')
     await act(async () => FakeEventSource.latest().open()) // starts the second, pending fetch
     act(() => FakeEventSource.latest().emit('reading', delta(73320)))
@@ -75,7 +76,7 @@ describe('Overview: live machine status', () => {
 
   it('ignores malformed stream data', async () => {
     stubApi({ [STATUS_URL]: json(STATUS) })
-    render(<Overview />)
+    render(<Overview />, { wrapper: MemoryRouter })
     await screen.findByText('73,306')
     act(() => FakeEventSource.latest().emit('reading', '{not json'))
     act(() => FakeEventSource.latest().emit('reading', '42'))
@@ -86,7 +87,7 @@ describe('Overview: live machine status', () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     try {
       stubApi({ [STATUS_URL]: json(STATUS) })
-      render(<Overview />)
+      render(<Overview />, { wrapper: MemoryRouter })
       await screen.findByText('73,306')
       act(() => FakeEventSource.latest().fail())
       expect(screen.getByRole('status')).toHaveTextContent('reconnecting')

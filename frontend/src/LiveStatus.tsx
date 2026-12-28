@@ -1,17 +1,17 @@
 // The latest sensor values of one machine (feature 10, docs/api.md). Presentational: the page
 // owns the data (`useMachineStatus`) and the one stream that updates it.
+import { formatValue } from './liveApi'
+import { compressorState } from './machineApi'
 import type { StatusLoad } from './useMachineStatus'
 
 type Props = {
   load: StatusLoad
   onRetry: () => void
+  /** Adds the compressor state from the latest `COMP` (the Machine Monitoring page). */
+  showCompressor?: boolean
 }
 
-function formatValue(value: number): string {
-  return Number.isInteger(value) ? String(value) : value.toFixed(3)
-}
-
-export default function LiveStatus({ load, onRetry }: Props) {
+export default function LiveStatus({ load, onRetry, showCompressor = false }: Props) {
   return (
     <section aria-labelledby="live-title" className="live-status">
       <h2 id="live-title">
@@ -47,6 +47,15 @@ export default function LiveStatus({ load, onRetry }: Props) {
             <dd>{load.status.last_update ?? '—'}</dd>
             <dt>Reading time (UTC)</dt>
             <dd>{load.status.latest_reading?.timestamp ?? '—'}</dd>
+            {showCompressor && load.status.latest_reading && (
+              <>
+                <dt>Compressor</dt>
+                <dd>
+                  {compressorState(load.status.latest_reading.sensors) ?? 'Unknown'} (COMP ={' '}
+                  {load.status.latest_reading.sensors.COMP ?? '—'})
+                </dd>
+              </>
+            )}
           </dl>
           {load.status.latest_reading ? (
             <table>

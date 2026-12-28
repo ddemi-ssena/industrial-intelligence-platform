@@ -81,6 +81,13 @@ export async function fetchMachines(): Promise<Machine[]> {
   return (await getJson<{ items: Machine[] }>('/api/machines')).items
 }
 
+const NOT_BUILT = 'analytics not built; run the ELT chain'
+
+/** The trends' 503 when the marts were never built: a state of its own, not an error. */
+export function isNotBuilt(error: unknown): boolean {
+  return error instanceof HttpError && error.status === 503 && error.message.endsWith(NOT_BUILT)
+}
+
 export function fetchTrends(machineId = MACHINE_ID): Promise<Trends> {
   return getJson<Trends>(`/api/analytics/trends?machine_id=${encodeURIComponent(machineId)}`)
 }

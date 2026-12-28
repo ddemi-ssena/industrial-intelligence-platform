@@ -1,5 +1,7 @@
 // Sample API bodies shared by the tests (shapes from docs/api.md).
 import type { MachineStatus } from '../liveApi'
+import type { MachineDetail, ReadingsPage } from '../machineApi'
+import type { TrendDay } from '../overviewApi'
 
 export const MACHINE = 'METROPT_COMPRESSOR_01'
 
@@ -7,6 +9,7 @@ export const STATUS: MachineStatus = {
   machine_id: MACHINE,
   status: 'online',
   total_events: 73306,
+  anomaly_count: 12,
   last_update: '2026-12-21T10:43:24.123Z',
   latest_reading: {
     event_id: 'mp3-a',
@@ -39,6 +42,51 @@ export function anomalyEvent(id: string, count: number, overrides: Record<string
     model_name: 'iip_anomaly_detector',
     model_version: '1',
     sensor_data: { TP2: 1 },
+    ...overrides,
+  }
+}
+
+export const DETAIL: MachineDetail = {
+  machine_id: MACHINE,
+  name: 'MetroPT-3 air compressor',
+  source: 'metropt3',
+  simulated: false,
+  sensors: { analog: ['TP2'], digital: ['COMP'] },
+  first_reading: '2020-02-01T00:00:00Z',
+  last_reading: '2020-09-01T03:59:50Z',
+}
+
+export function reading(timestamp: string, sensors: Record<string, number> = { TP2: 1, COMP: 0 }) {
+  return { event_id: `mp3-${timestamp}`, timestamp, processing_version: '1', sensors }
+}
+
+export function readingsPage(
+  timestamps: string[],
+  nextCursor: string | null = null,
+): ReadingsPage {
+  return {
+    machine_id: MACHINE,
+    order: 'desc',
+    limit: 50,
+    items: timestamps.map((t) => reading(t)),
+    next_cursor: nextCursor,
+  }
+}
+
+export function trendDay(date: string, overrides: Partial<TrendDay> = {}): TrendDay {
+  return {
+    machine_id: MACHINE,
+    date,
+    reading_count: 1300,
+    first_reading: `${date}T00:00:00Z`,
+    last_reading: `${date}T23:59:50Z`,
+    max_gap_seconds: 10,
+    in_failure_window: false,
+    anomaly_count: 0,
+    avg_oil_temperature: 60,
+    avg_motor_current: 4,
+    avg_reservoirs: 8.9,
+    comp_on_ratio: 0.8,
     ...overrides,
   }
 }

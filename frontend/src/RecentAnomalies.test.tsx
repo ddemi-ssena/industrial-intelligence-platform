@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import Overview from './Overview'
 import type { Anomaly } from './overviewApi'
@@ -34,7 +35,7 @@ afterEach(() => {
 describe('Overview: recent anomalies', () => {
   it('lists the latest ten with time, machine name, score and model', async () => {
     const fetchMock = stubApi({ [URL]: json(PAGE), '/api/machines': json(MACHINES) })
-    render(<Overview />)
+    render(<Overview />, { wrapper: MemoryRouter })
     expect(screen.getByText('Loading anomalies…')).toBeInTheDocument()
     await screen.findByRole('table', { name: /latest 10 anomalies/ })
     expect(fetchMock).toHaveBeenCalledWith(`${URL}?limit=10`)
@@ -48,7 +49,7 @@ describe('Overview: recent anomalies', () => {
 
   it('prepends a live anomaly, keeps ten, and refetches on reconnect', async () => {
     const fetchMock = stubApi({ [URL]: json(PAGE) })
-    render(<Overview />)
+    render(<Overview />, { wrapper: MemoryRouter })
     await screen.findByRole('table', { name: /latest 10 anomalies/ })
     act(() => FakeEventSource.latest().emit('anomaly', anomalyEvent('mp3-99', 1299, { score: 0.9 })))
     const rows = within(table()).getAllByRole('row').slice(1)
@@ -61,14 +62,14 @@ describe('Overview: recent anomalies', () => {
 
   it('shows the empty state', async () => {
     stubApi({ [URL]: json({ items: [], next_cursor: null }) })
-    render(<Overview />)
+    render(<Overview />, { wrapper: MemoryRouter })
     expect(await screen.findByText('No anomalies recorded yet.')).toBeInTheDocument()
   })
 
   it('shows an error with Retry', async () => {
     let calls = 0
     stubApi({ [URL]: () => (++calls === 1 ? json({ detail: 'history unavailable' }, 503) : json(PAGE)) })
-    render(<Overview />)
+    render(<Overview />, { wrapper: MemoryRouter })
     expect(await screen.findByRole('alert')).toHaveTextContent('HTTP 503: history unavailable')
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
     expect(await screen.findByRole('table', { name: /latest 10 anomalies/ })).toBeInTheDocument()
@@ -86,7 +87,7 @@ describe('prepend', () => {
 describe('Overview page', () => {
   it('renders every section heading at /', () => {
     stubApi({})
-    render(<Overview />)
+    render(<Overview />, { wrapper: MemoryRouter })
     for (const name of [/Key figures/, /Machine status/, /Daily trends/, /Recent anomalies/]) {
       expect(screen.getByRole('heading', { level: 2, name })).toBeInTheDocument()
     }

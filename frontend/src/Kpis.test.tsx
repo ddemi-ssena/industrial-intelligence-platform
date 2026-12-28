@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import Overview from './Overview'
 import { mergeSummary, type Summary } from './overviewApi'
@@ -39,13 +40,15 @@ afterEach(() => {
 describe('Overview: key figures', () => {
   it('shows loading, then the live and historical figures with their badges', async () => {
     stubApi({ '/api/dashboard/summary': json(SUMMARY), '/api/machines': json(MACHINES) })
-    render(<Overview />)
+    render(<Overview />, { wrapper: MemoryRouter })
     expect(screen.getByText('Loading key figures…')).toBeInTheDocument()
     await screen.findByRole('heading', { name: /^Live/ })
     expect(within(live()).getByText('Live', { selector: '.badge' })).toBeInTheDocument()
     expect(within(live()).getByText('1,298')).toBeInTheDocument()
     expect(within(live()).getByText('74,909')).toBeInTheDocument()
-    expect(await within(live()).findByText(/MetroPT-3 air compressor/)).toBeInTheDocument()
+    expect(
+      await within(live()).findByRole('link', { name: 'MetroPT-3 air compressor' }),
+    ).toHaveAttribute('href', `/machines/${MACHINE}`)
     expect(within(live()).queryByText('Simulated')).not.toBeInTheDocument()
     expect(within(history()).getByText('Historical', { selector: '.badge' })).toBeInTheDocument()
     expect(within(history()).getByText('1,290')).toBeInTheDocument()
@@ -57,7 +60,7 @@ describe('Overview: key figures', () => {
 
   it('moves the live figures with reading deltas and anomaly events', async () => {
     stubApi({ '/api/dashboard/summary': json(SUMMARY), '/api/machines': json(MACHINES) })
-    render(<Overview />)
+    render(<Overview />, { wrapper: MemoryRouter })
     await screen.findByRole('heading', { name: /^Live/ })
     act(() => FakeEventSource.latest().emit('reading', delta(74910)))
     act(() => FakeEventSource.latest().emit('anomaly', anomalyEvent('mp3-z', 1299)))
@@ -74,14 +77,17 @@ describe('Overview: key figures', () => {
       '/api/dashboard/summary': json(simulated),
       '/api/machines': json({ items: [{ machine_id: 'SIM_02', name: 'Sim', source: 'sim', simulated: true }] }),
     })
-    render(<Overview />)
+    render(<Overview />, { wrapper: MemoryRouter })
     expect(await screen.findByText('Simulated')).toBeInTheDocument()
   })
 
   it('shows the machine id when the registry fetch fails', async () => {
     stubApi({ '/api/dashboard/summary': json(SUMMARY), '/api/machines': json({ detail: 'x' }, 500) })
-    render(<Overview />)
-    expect(await screen.findByText(new RegExp(`${MACHINE}:`))).toBeInTheDocument()
+    render(<Overview />, { wrapper: MemoryRouter })
+    expect(await screen.findByRole('link', { name: MACHINE })).toHaveAttribute(
+      'href',
+      `/machines/${MACHINE}`,
+    )
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 
@@ -90,7 +96,7 @@ describe('Overview: key figures', () => {
     ['history', { history: null, errors: { history: 'analytics not built; run the ELT chain' } }, /Historical figures unavailable \(analytics not built/, /^Live/],
   ])('shows a missing %s part and keeps the other', async (_name, part, message, kept) => {
     stubApi({ '/api/dashboard/summary': json({ ...SUMMARY, ...part }) })
-    render(<Overview />)
+    render(<Overview />, { wrapper: MemoryRouter })
     expect(await screen.findByText(message)).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: kept })).toBeInTheDocument()
   })
@@ -105,7 +111,7 @@ describe('Overview: key figures', () => {
     stubApi({
       '/api/dashboard/summary': () => (++calls === 1 ? json(down, 503) : json(SUMMARY)),
     })
-    render(<Overview />)
+    render(<Overview />, { wrapper: MemoryRouter })
     expect(await screen.findByRole('alert')).toHaveTextContent(
       'Could not load the key figures (live state unavailable; analytics unavailable).',
     )
@@ -115,7 +121,7 @@ describe('Overview: key figures', () => {
 
   it('shows an alert on a network error', async () => {
     stubApi({ '/api/dashboard/summary': () => Promise.reject(new TypeError('Failed to fetch')) })
-    render(<Overview />)
+    render(<Overview />, { wrapper: MemoryRouter })
     expect(await screen.findByRole('alert')).toHaveTextContent('Failed to fetch')
   })
 })

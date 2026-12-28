@@ -138,18 +138,21 @@ td {
   font-variant-numeric: tabular-nums;
 }
 
-.overview {
+.overview,
+.machine {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 1.5rem 2rem;
 }
 
 @media (min-width: 60rem) {
-  .overview {
+  .overview,
+  .machine {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .overview .wide {
+  .overview .wide,
+  .machine .wide {
     grid-column: 1 / -1;
   }
 }
@@ -265,4 +268,18 @@ td {
 
 details {
   margin-top: 0.5rem;
+}
+
+/* The reading history: one column per sensor, scrolled sideways on narrow screens. */
+.scroll-x {
+  overflow-x: auto;
+}
+
+.sensor-names {
+  overflow-wrap: anywhere;
+}
+
+.machine-page {
+  display: grid;
+  gap: 1.5rem;
 }

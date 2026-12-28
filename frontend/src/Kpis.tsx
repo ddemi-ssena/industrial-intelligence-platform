@@ -1,5 +1,6 @@
 // The Overview's key figures: live counters from Redis and historical totals from the marts,
 // each part with its own error (docs/api.md, /api/dashboard/summary).
+import { Link } from 'react-router'
 import type { Machine } from './overviewApi'
 import type { SummaryLoad } from './useSummary'
 
@@ -55,7 +56,10 @@ export default function Kpis({ load, machines, onRetry }: Props) {
                         const known = machines[m.machine_id]
                         return (
                           <li key={m.machine_id}>
-                            {known?.name ?? m.machine_id}:{' '}
+                            <Link to={`/machines/${encodeURIComponent(m.machine_id)}`}>
+                              {known?.name ?? m.machine_id}
+                            </Link>
+                            :{' '}
                             <span className={m.status}>{m.status}</span>
                             {known?.simulated && <span className="badge historical">Simulated</span>}
                           </li>
