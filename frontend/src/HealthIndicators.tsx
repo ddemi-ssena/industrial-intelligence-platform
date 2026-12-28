@@ -104,7 +104,7 @@ export default function HealthIndicators({ machineId, status, anomalies }: Props
               <dt>Documented failure windows</dt>
               <dd>
                 {failures && failures.count > 0
-                  ? `${count(failures.count)} days overlap one; latest ${failures.latest}`
+                  ? `${count(failures.count)} ${failures.count === 1 ? 'day overlaps' : 'days overlap'} one; latest ${failures.latest}`
                   : 'no documented failure window'}
               </dd>
               <dt>Longest data gap</dt>

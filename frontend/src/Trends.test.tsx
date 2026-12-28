@@ -77,6 +77,31 @@ describe('Trends', () => {
     expect(screen.getByText('Day overlaps a documented failure')).toBeInTheDocument()
   })
 
+  it('puts the unit on its own line above the top tick', async () => {
+    stubApi({ [URL]: json(TRENDS) })
+    render(<Trends />)
+    for (const [name, unit] of [
+      [/^Oil temperature/, '°C'],
+      [/^Reservoir pressure/, 'bar'],
+      [/^Anomalies per day/, 'anomalies'],
+    ] as const) {
+      const svg = await screen.findByRole('img', { name })
+      const y = (el: Element) => Number(el.getAttribute('y'))
+      const ticks = [...svg.querySelectorAll('text[text-anchor="end"]')].map(y)
+      const label = [...svg.querySelectorAll('text')].find((t) => t.textContent === unit) as Element
+      // 11px text: more than one line apart. Nothing may leave the top of the image either.
+      expect(Math.min(...ticks) - y(label)).toBeGreaterThan(13)
+      expect(y(label)).toBeGreaterThan(5)
+    }
+  })
+
+  it('describes a single day in the singular', async () => {
+    stubApi({ [URL]: json({ ...TRENDS, items: [day('2020-04-18')] }) })
+    render(<Trends />)
+    expect(await screen.findByRole('img', { name: /^Oil temperature .*: 1 day from/ })).toBeInTheDocument()
+    expect(chart(/^Anomalies per day: 1 day from/)).toBeInTheDocument()
+  })
+
   it('offers each chart as a table', async () => {
     stubApi({ [URL]: json(TRENDS) })
     render(<Trends />)

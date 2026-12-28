@@ -199,6 +199,16 @@ describe('Machine Monitoring: health indicators', () => {
     expect(within(health).getByText('902 s on 2020-04-19')).toBeInTheDocument()
   })
 
+  it('names a single failure-window day in the singular', async () => {
+    renderPage({
+      [TRENDS_URL]: json({ ...TRENDS, items: [trendDay('2020-04-18', { in_failure_window: true })] }),
+    })
+    const health = await screen.findByRole('region', { name: 'Health indicators' })
+    expect(
+      await within(health).findByText('1 day overlaps one; latest 2020-04-18'),
+    ).toBeInTheDocument()
+  })
+
   it('adds 1 per anomaly of this machine and never lowers the count on a refetch', async () => {
     let n = 0
     renderPage({ [STATUS_URL]: () => json(++n === 1 ? STATUS : { ...STATUS, anomaly_count: 11 }) })

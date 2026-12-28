@@ -72,5 +72,3 @@ What this project does not do, what was not measured, and how far its results ca
   consumers remove the repeats by `event_id`.
 - **`iip-reconcile` is slow on large data.** It took about 13 seconds for 71,000 readings. A full
   dataset would take an estimated 4 to 5 minutes and more memory.
-- **A label overlaps in the "Anomalies per day" chart.** The word "anomalies" covers the top value of
-  the axis. The table below the chart shows the same numbers.

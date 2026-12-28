@@ -14,8 +14,13 @@ import {
 } from './chartScale'
 
 const W = 560
-const H = 200
-const M = { top: 10, right: 12, bottom: 26, left: 48 }
+const H = 216
+const M = { top: 26, right: 12, bottom: 26, left: 48 }
+
+/** The unit's own line above the top tick, so a long unit never covers the tick's number. */
+const UNIT_Y = 10
+
+const dayCount = (n: number) => `${n} ${n === 1 ? 'day' : 'days'}`
 
 type Axes = {
   x: (date: string) => number
@@ -46,7 +51,7 @@ function Frame({ a, unit, digits }: { a: Axes; unit: string; digits: number }) {
           </text>
         </g>
       ))}
-      <text x={4} y={M.top} dy="0.32em">
+      <text x={4} y={UNIT_Y} dy="0.32em">
         {unit}
       </text>
       <line className="axis" x1={M.left} x2={W - M.right} y1={H - M.bottom} y2={H - M.bottom} />
@@ -112,7 +117,7 @@ export function LineChart({ title, unit, points, digits, series }: LineProps) {
   )
   const values = known.map((p) => p.value)
   const label =
-    `${title}, ${unit}: ${known.length} days from ${a.first} to ${a.last}, ` +
+    `${title}, ${unit}: ${dayCount(known.length)} from ${a.first} to ${a.last}, ` +
     `between ${fmt(Math.min(...values))} and ${fmt(Math.max(...values))}`
   return (
     <figure className="chart">
@@ -177,7 +182,7 @@ export function BarChart({ title, unit, days, markedLabel, valueLabel }: BarProp
   const base = H - M.bottom
   const marked = days.filter((d) => d.marked).length
   const label =
-    `${title}: ${days.length} days from ${a.first} to ${a.last}, ` +
+    `${title}: ${dayCount(days.length)} from ${a.first} to ${a.last}, ` +
     `${days.reduce((s, d) => s + d.value, 0)} ${unit} in all, at most ${Math.max(
       ...days.map((d) => d.value),
     )} on one day; ${marked} ${marked === 1 ? 'day overlaps' : 'days overlap'} a documented failure`
