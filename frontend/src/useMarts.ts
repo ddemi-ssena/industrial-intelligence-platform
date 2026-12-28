@@ -1,5 +1,6 @@
 // One read of a mart-backed endpoint: on load and on Retry, never on a live event, because the
-// marts change only when the ELT chain runs. `fetcher` must be stable (a module-level function).
+// marts change only when the ELT chain runs. `fetcher` must be stable
+// (module-level or from `useCallback`).
 import { useCallback, useEffect, useState } from 'react'
 import { errorMessage } from './liveApi'
 import { isNotBuilt } from './overviewApi'

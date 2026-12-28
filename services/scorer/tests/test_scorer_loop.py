@@ -201,6 +201,20 @@ def test_a_stop_during_a_retry_leaves_the_batch_uncommitted() -> None:
     assert h.commits == []
 
 
+def test_a_stop_while_waiting_for_delivery_reports_leaves_the_batch_uncommitted() -> None:
+    h = Harness([[_msg(0, 0), _msg(1, 1)]], dict([_flag(1.5)]))
+
+    def flush(timeout: float) -> int:
+        h.now += timeout
+        h.stopped = h.now >= 5.0
+        return 1
+
+    h.flush = flush  # type: ignore[method-assign]
+    result = h.scorer().run()
+    assert result.exit_code == 2 and h.now == 5.0
+    assert h.commits == [] and h.log.count("send") == 1
+
+
 def test_invalid_and_stale_messages_are_skipped_and_committed() -> None:
     bad = Inbound(sl.TOPIC_PROCESSED, 0, 1, MACHINE.encode(), b"not json")
     h = Harness([[_msg(0, 5), bad, _msg(2, 5), _msg(3, 4), _msg(4, 6)]])

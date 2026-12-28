@@ -19,19 +19,16 @@ from iip_core.events import SensorEvent
 from iip_core.features import ChronologyError, FeatureBuilder, Features
 from iip_core.processing import decode_processed
 from iip_processor.loop import (
-    BACKOFF_MAX_S,
-    BACKOFF_START_S,
-    FLUSH_TIMEOUT_S,
     POLL_TIMEOUT_S,
     STATS_INTERVAL_S,
-    WAIT_SLICE_S,
+    Confirmer,
     FatalError,
     Inbound,
     Offsets,
+    Output,
     Sink,
     Source,
     StopSignal,
-    TransientError,
     count_codes,
     issue_codes,
 )
@@ -132,6 +129,9 @@ class Scorer:
     features: FeatureBuilder = field(default_factory=FeatureBuilder)
     stats: Stats = field(default_factory=Stats)
 
+    def __post_init__(self) -> None:
+        self._confirm = Confirmer(self.sink, self.stop, self.clock, self.stats)
+
     def run(self) -> RunResult:
         start = last_log = self.clock()
         logged_at_count = 0
@@ -194,7 +194,7 @@ class Scorer:
         if anomalies and not self._write(anomalies):
             return False
         committed: list[bool] = []
-        if not self._retry(lambda: committed.append(self.source.commit(offsets)), "commit"):
+        if not self._confirm.retry(lambda: committed.append(self.source.commit(offsets)), "commit"):
             return False
         if not committed[0]:
             log.warning("offsets lost to a rebalance; the batch will be redelivered")
@@ -231,97 +231,22 @@ class Scorer:
         name, version = self.model.name, self.model.version
         documents = [anomaly_document(a.event, a.score, name, version) for a in anomalies]
         inserted: list[int] = []
-        if not self._retry(lambda: inserted.append(self.store.insert(documents)), "store"):
+        if not self._confirm.retry(lambda: inserted.append(self.store.insert(documents)), "store"):
             return False
         self.stats.stored += inserted[0]
         messages = [
-            (a.event.machine_id.encode(), anomaly_message(a.event, a.score, name, version))
+            Output(
+                TOPIC_ANOMALIES,
+                a.event.machine_id.encode(),
+                anomaly_message(a.event, a.score, name, version),
+            )
             for a in anomalies
         ]
-        if not self._deliver(messages):
+        if not self._confirm.deliver(messages):
             return False
-        live = [(a.event, value) for a, (_, value) in zip(anomalies, messages, strict=True)]
+        live = [(a.event, m.value) for a, m in zip(anomalies, messages, strict=True)]
         counted: list[int] = []
-        if not self._retry(lambda: counted.append(self.counters.apply(live)), "counters"):
+        if not self._confirm.retry(lambda: counted.append(self.counters.apply(live)), "counters"):
             return False
         self.stats.counted += counted[0]
         return True
-
-    # ------------------------------------------------------------------ confirmation
-
-    def _deliver(self, messages: Sequence[tuple[bytes, bytes]]) -> bool:
-        """Publish until every message is acknowledged; `False` if stopped first."""
-        pending = list(messages)
-        delay = BACKOFF_START_S
-        while pending:
-            results: dict[int, str | None] = {}
-            for index, (key, value) in enumerate(pending):
-
-                def done(
-                    error: str | None, index: int = index, results: dict[int, str | None] = results
-                ) -> None:
-                    results[index] = error
-
-                if not self.sink.send(TOPIC_ANOMALIES, key, value, done):
-                    return False
-            self._flush()
-            failed_at = [
-                i for i in range(len(pending)) if results.get(i, "unconfirmed") is not None
-            ]
-            if not failed_at:
-                return True
-            errors = sorted({results.get(i) or "unconfirmed" for i in failed_at})
-            self.stats.retries += 1
-            log.warning(
-                "%d of %d deliveries failed (%s); retrying in %.1f s",
-                len(failed_at),
-                len(pending),
-                "; ".join(errors),
-                delay,
-                extra={
-                    "event": "retry",
-                    "operation": "delivery",
-                    "delay_s": delay,
-                    "failed": len(failed_at),
-                    "pending": len(pending),
-                },
-            )
-            if not self._backoff(delay):
-                return False
-            delay = min(delay * 2, BACKOFF_MAX_S)
-            pending = [pending[i] for i in failed_at]
-        return True
-
-    def _flush(self) -> None:
-        deadline = self.clock() + FLUSH_TIMEOUT_S
-        while self.sink.flush(WAIT_SLICE_S) > 0 and self.clock() < deadline:
-            pass
-
-    def _retry(self, operation: Callable[[], object], what: str) -> bool:
-        delay = BACKOFF_START_S
-        while True:
-            try:
-                operation()
-                return True
-            except TransientError as exc:
-                self.stats.retries += 1
-                log.warning(
-                    "%s failed (%s); retrying in %.1f s",
-                    what,
-                    exc,
-                    delay,
-                    extra={"event": "retry", "operation": what, "delay_s": delay},
-                )
-                if not self._backoff(delay):
-                    return False
-                delay = min(delay * 2, BACKOFF_MAX_S)
-
-    def _backoff(self, delay: float) -> bool:
-        """Wait `delay` seconds in slices; `False` as soon as a stop is requested."""
-        due = self.clock() + delay
-        while not self.stop.is_set():
-            left = due - self.clock()
-            if left <= 0:
-                return True
-            self.stop.wait(min(WAIT_SLICE_S, left))
-        return False

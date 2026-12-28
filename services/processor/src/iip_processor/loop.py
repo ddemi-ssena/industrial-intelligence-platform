@@ -32,7 +32,7 @@ POLL_TIMEOUT_S: Final = 1.0
 BACKOFF_START_S: Final = 0.5
 BACKOFF_MAX_S: Final = 30.0
 WAIT_SLICE_S: Final = 0.5  # stop checks during waits; Ctrl+C is not delivered mid-wait on Windows
-FLUSH_TIMEOUT_S: Final = 30.0
+DELIVERY_WARNING_S: Final = 30.0  # how often a long wait for delivery reports is logged
 STATS_INTERVAL_S: Final = 10.0
 MAX_LOGGED_ISSUES: Final = 20
 
@@ -176,123 +176,29 @@ class RunResult:
 
 
 @dataclass
-class _Output:
+class Output:
     topic: str
     key: bytes | None
     value: bytes
 
 
+class RetryCounter(Protocol):
+    retries: int
+
+
 @dataclass
-class Processor:
-    source: Source
+class Confirmer:
+    """Repeats a batch's deliveries and writes until they are confirmed, with backoff. The processor
+    and the scorer both use it, and commit offsets only after it returns `True`."""
+
     sink: Sink
-    store: Store
-    readings: ReadingStore
     stop: StopSignal
     clock: Callable[[], float]
-    stats: Stats = field(default_factory=Stats)
+    stats: RetryCounter
 
-    def run(self) -> RunResult:
-        start = last_log = self.clock()
-        logged_at_count = 0
-        while not self.stop.is_set():
-            batch = self.source.fetch(BATCH_SIZE, POLL_TIMEOUT_S)
-            if batch and not self._handle(batch):
-                return RunResult(self.stats, self.clock() - start, unconfirmed=True)
-            now = self.clock()
-            if now - last_log >= STATS_INTERVAL_S:
-                rate = (self.stats.consumed - logged_at_count) / (now - last_log)
-                log.info(
-                    "progress: %s",
-                    self.stats.line(rate),
-                    extra={"event": "progress", **asdict(self.stats), "rate": rate},
-                )
-                last_log, logged_at_count = now, self.stats.consumed
-        return RunResult(self.stats, self.clock() - start)
-
-    # ------------------------------------------------------------------ one batch
-
-    def _handle(self, batch: Sequence[Inbound]) -> bool:
-        outputs: list[_Output] = []
-        readings: list[SensorEvent] = []
-        writes: list[DqWrite] = []
-        offsets: Offsets = {}
-        for message in batch:
-            self.stats.consumed += 1
-            position = (message.topic, message.partition)
-            offsets[position] = max(offsets.get(position, 0), message.offset + 1)
-            if message.topic == TOPIC_RAW:
-                output, event = self._route(message)
-                outputs.append(output)
-                if event is not None:
-                    readings.append(event)
-            elif message.topic == TOPIC_DLQ:
-                entry = dq_entry(message.value)
-                writes.append(DqWrite(entry, message.partition, message.offset))
-            else:
-                log.warning("ignoring message from unexpected topic %s", message.topic)
-
-        if readings and not self._persist(readings):
-            return False
-        if not self._deliver(outputs):
-            return False
-        if writes:
-            if not self._retry(lambda: self.store.write(writes), "data_quality_logs write"):
-                return False
-            self.stats.dq_logged += len(writes)
-        committed: list[bool] = []
-        if not self._retry(lambda: committed.append(self.source.commit(offsets)), "commit"):
-            return False
-        if not committed[0]:
-            log.warning("offsets lost to a rebalance; the batch will be redelivered")
-        return True
-
-    def _persist(self, events: Sequence[SensorEvent]) -> bool:
-        """Store the batch's readings (retried as a whole); `False` if stopped first."""
-        results: list[PersistResult] = []
-        if not self._retry(lambda: results.append(self.readings.persist(events)), "persist"):
-            return False
-        [result] = results
-        self.stats.stored += result.inserted
-        self.stats.skipped_existing += result.skipped_existing
-        self.stats.already_done += result.already_done
-        self.stats.applied += result.applied
-        return True
-
-    def _route(self, message: Inbound) -> tuple[_Output, SensorEvent | None]:
-        outcome = process_raw(message.key, message.value)
-        if outcome.processed is not None:
-            self.stats.processed += 1
-            assert outcome.machine_id is not None
-            output = _Output(TOPIC_PROCESSED, outcome.machine_id.encode(), outcome.processed)
-            return output, outcome.event
-        self.stats.rejected += 1
-        count_codes(self.stats.rejected_codes, outcome.issues)
-        codes = issue_codes(outcome.issues)
-        log.warning(
-            "rejected %s[%d]@%d: %s",
-            message.topic,
-            message.partition,
-            message.offset,
-            ", ".join(codes),
-            extra={
-                "event": "rejected",
-                "topic": message.topic,
-                "partition": message.partition,
-                "offset": message.offset,
-                "codes": codes,
-            },
-        )
-        record = processor_dlq_record(
-            outcome, message.topic, message.partition, message.offset, message.key, message.value
-        )
-        return _Output(TOPIC_DLQ, dlq_key(outcome, message.key), record), None
-
-    # ------------------------------------------------------------------ confirmation
-
-    def _deliver(self, outputs: list[_Output]) -> bool:
+    def deliver(self, outputs: Sequence[Output]) -> bool:
         """Publish until every output is acknowledged; `False` if stopped first."""
-        pending = outputs
+        pending = list(outputs)
         delay = BACKOFF_START_S
         while pending:
             results: dict[int, str | None] = {}
@@ -305,7 +211,8 @@ class Processor:
 
                 if not self.sink.send(output.topic, output.key, output.value, done):
                     return False
-            self._flush()
+            if not self._flush():
+                return False
             failed_at = [
                 i for i in range(len(pending)) if results.get(i, "unconfirmed") is not None
             ]
@@ -333,12 +240,20 @@ class Processor:
             pending = [pending[i] for i in failed_at]
         return True
 
-    def _flush(self) -> None:
-        deadline = self.clock() + FLUSH_TIMEOUT_S
-        while self.sink.flush(WAIT_SLICE_S) > 0 and self.clock() < deadline:
-            pass
+    def _flush(self) -> bool:
+        """Wait until every delivery is reported; `False` if stopped first. The client reports each
+        one within its `message.timeout.ms`; resending sooner would only queue a second copy."""
+        warn_at = self.clock() + DELIVERY_WARNING_S
+        while (waiting := self.sink.flush(WAIT_SLICE_S)) > 0:
+            if self.stop.is_set():
+                return False
+            if self.clock() >= warn_at:
+                log.warning("still waiting for %d Kafka delivery reports", waiting)
+                warn_at += DELIVERY_WARNING_S
+        return True
 
-    def _retry(self, operation: Callable[[], object], what: str) -> bool:
+    def retry(self, operation: Callable[[], object], what: str) -> bool:
+        """Run `operation` until it raises no `TransientError`; `False` if stopped first."""
         delay = BACKOFF_START_S
         while True:
             try:
@@ -366,3 +281,115 @@ class Processor:
                 return True
             self.stop.wait(min(WAIT_SLICE_S, left))
         return False
+
+
+@dataclass
+class Processor:
+    source: Source
+    sink: Sink
+    store: Store
+    readings: ReadingStore
+    stop: StopSignal
+    clock: Callable[[], float]
+    stats: Stats = field(default_factory=Stats)
+
+    def __post_init__(self) -> None:
+        self._confirm = Confirmer(self.sink, self.stop, self.clock, self.stats)
+
+    def run(self) -> RunResult:
+        start = last_log = self.clock()
+        logged_at_count = 0
+        while not self.stop.is_set():
+            batch = self.source.fetch(BATCH_SIZE, POLL_TIMEOUT_S)
+            if batch and not self._handle(batch):
+                return RunResult(self.stats, self.clock() - start, unconfirmed=True)
+            now = self.clock()
+            if now - last_log >= STATS_INTERVAL_S:
+                rate = (self.stats.consumed - logged_at_count) / (now - last_log)
+                log.info(
+                    "progress: %s",
+                    self.stats.line(rate),
+                    extra={"event": "progress", **asdict(self.stats), "rate": rate},
+                )
+                last_log, logged_at_count = now, self.stats.consumed
+        return RunResult(self.stats, self.clock() - start)
+
+    # ------------------------------------------------------------------ one batch
+
+    def _handle(self, batch: Sequence[Inbound]) -> bool:
+        outputs: list[Output] = []
+        readings: list[SensorEvent] = []
+        writes: list[DqWrite] = []
+        offsets: Offsets = {}
+        for message in batch:
+            self.stats.consumed += 1
+            position = (message.topic, message.partition)
+            offsets[position] = max(offsets.get(position, 0), message.offset + 1)
+            if message.topic == TOPIC_RAW:
+                output, event = self._route(message)
+                outputs.append(output)
+                if event is not None:
+                    readings.append(event)
+            elif message.topic == TOPIC_DLQ:
+                entry = dq_entry(message.value)
+                writes.append(DqWrite(entry, message.partition, message.offset))
+            else:
+                log.warning("ignoring message from unexpected topic %s", message.topic)
+
+        if readings and not self._persist(readings):
+            return False
+        if not self._confirm.deliver(outputs):
+            return False
+        if writes:
+            if not self._confirm.retry(lambda: self.store.write(writes), "data_quality_logs write"):
+                return False
+            self.stats.dq_logged += len(writes)
+        committed: list[bool] = []
+        if not self._confirm.retry(lambda: committed.append(self.source.commit(offsets)), "commit"):
+            return False
+        if not committed[0]:
+            log.warning("offsets lost to a rebalance; the batch will be redelivered")
+        return True
+
+    def _persist(self, events: Sequence[SensorEvent]) -> bool:
+        """Store the batch's readings (retried as a whole); `False` if stopped first."""
+        results: list[PersistResult] = []
+        if not self._confirm.retry(
+            lambda: results.append(self.readings.persist(events)), "persist"
+        ):
+            return False
+        [result] = results
+        self.stats.stored += result.inserted
+        self.stats.skipped_existing += result.skipped_existing
+        self.stats.already_done += result.already_done
+        self.stats.applied += result.applied
+        return True
+
+    def _route(self, message: Inbound) -> tuple[Output, SensorEvent | None]:
+        outcome = process_raw(message.key, message.value)
+        if outcome.processed is not None:
+            self.stats.processed += 1
+            assert outcome.machine_id is not None
+            output = Output(TOPIC_PROCESSED, outcome.machine_id.encode(), outcome.processed)
+            return output, outcome.event
+        self.stats.rejected += 1
+        count_codes(self.stats.rejected_codes, outcome.issues)
+        codes = issue_codes(outcome.issues)
+        log.warning(
+            "rejected %s[%d]@%d: %s",
+            message.topic,
+            message.partition,
+            message.offset,
+            ", ".join(codes),
+            extra={
+                "event": "rejected",
+                "topic": message.topic,
+                "partition": message.partition,
+                "offset": message.offset,
+                "codes": codes,
+            },
+        )
+        record = processor_dlq_record(
+            outcome, message.topic, message.partition, message.offset, message.key, message.value
+        )
+        return Output(TOPIC_DLQ, dlq_key(outcome, message.key), record), None

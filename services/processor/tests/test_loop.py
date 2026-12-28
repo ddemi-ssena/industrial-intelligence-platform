@@ -317,6 +317,49 @@ def test_unreported_delivery_counts_as_unconfirmed() -> None:
     assert h.events[-1] == "commit"
 
 
+def _report_deliveries_at(h: Harness, due: float) -> None:
+    """No delivery report before the fake time `due`, as while Kafka is down."""
+    original = h.flush
+
+    def flush(timeout: float) -> int:
+        h.now += timeout
+        return len(h._queued) if h.now < due else original(timeout)
+
+    h.flush = flush  # type: ignore[method-assign]
+
+
+def test_late_delivery_reports_are_awaited_without_a_second_send(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    h = Harness([[_raw(0, _valid(0)), _raw(1, _valid(1))]])
+    _report_deliveries_at(h, 70.0)
+    result = h.run()
+
+    assert result.exit_code == 0 and result.stats.retries == 0
+    assert len(h.sent) == 2 and len(h.commits) == 1
+    waits = [r.getMessage() for r in caplog.records if "still waiting" in r.getMessage()]
+    assert waits == ["still waiting for 2 Kafka delivery reports"] * 2  # after 30 s and 60 s
+
+
+def test_stop_while_waiting_for_delivery_reports_exits_2_without_commit() -> None:
+    h = Harness([[_raw(0, _valid(0))]])
+    _report_deliveries_at(h, 1000.0)
+    h.stop_at = 5.0
+    result = h.run()
+
+    assert result.exit_code == 2 and result.unconfirmed
+    assert h.commits == [] and len(h.sent) == 1 and result.stats.retries == 0
+    assert h.now <= 5.0 + lp.WAIT_SLICE_S
+
+
+def test_stop_during_a_confirmed_delivery_still_commits_the_batch() -> None:
+    h = Harness([[_raw(0, _valid(0))]])
+    h.stop_at = 0.5
+    _report_deliveries_at(h, 0.5)  # the stop arrives together with the report
+    assert h.run().exit_code == 0
+    assert h.commits == [{(lp.TOPIC_RAW, 0): 1}]
+
+
 def test_store_failure_is_retried_with_backoff_before_commit() -> None:
     h = Harness([[_dlq(0, PRODUCER_RECORD)]])
     h.store_failures = 2

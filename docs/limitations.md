@@ -64,8 +64,5 @@ What this project does not do, what was not measured, and how far its results ca
 
 ## Known defects
 
-- **Stopping the processor can take about 30 seconds while Kafka is down.** It finishes waiting for
-  its deliveries first. During a long Kafka outage it can also queue the same output several times;
-  consumers remove the repeats by `event_id`.
 - **`iip-reconcile` is slow on large data.** It took about 13 seconds for 71,000 readings. A full
   dataset would take an estimated 4 to 5 minutes and more memory.

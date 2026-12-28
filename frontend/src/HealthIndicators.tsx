@@ -1,17 +1,12 @@
 // Health indicators of one machine: separate, sourced facts, with no combined health level (the
 // levels are undefined; see the project overview). Live: the heartbeat and the anomaly count.
 // Historical: documented failure windows and data gaps from the marts, fetched once.
-import { useCallback, useEffect, useState } from 'react'
-import { errorMessage } from './liveApi'
+import { useCallback } from 'react'
 import { failureSummary, latestGap } from './machineApi'
-import { fetchTrends, isNotBuilt, type Trends } from './overviewApi'
+import MartsState from './MartsState'
+import { fetchTrends } from './overviewApi'
 import type { StatusLoad } from './useMachineStatus'
-
-type MartsLoad =
-  | { kind: 'loading' }
-  | { kind: 'not-built' }
-  | { kind: 'error'; message: string }
-  | { kind: 'ready'; trends: Trends }
+import { useMarts } from './useMarts'
 
 type Props = {
   machineId: string
@@ -23,26 +18,12 @@ type Props = {
 const count = (n: number) => n.toLocaleString('en-US')
 
 export default function HealthIndicators({ machineId, status, anomalies }: Props) {
-  const [marts, setMarts] = useState<MartsLoad>({ kind: 'loading' })
-
-  const refresh = useCallback(
-    () =>
-      fetchTrends(machineId).then(
-        (trends) => setMarts({ kind: 'ready', trends }),
-        (error: unknown) =>
-          setMarts(
-            isNotBuilt(error) ? { kind: 'not-built' } : { kind: 'error', message: errorMessage(error) },
-          ),
-      ),
-    [machineId],
+  const { load: marts, retry } = useMarts(
+    useCallback(() => fetchTrends(machineId), [machineId]),
   )
 
-  useEffect(() => {
-    void refresh()
-  }, [refresh])
-
-  const failures = marts.kind === 'ready' ? failureSummary(marts.trends.items) : null
-  const gap = marts.kind === 'ready' ? latestGap(marts.trends.items) : null
+  const failures = marts.kind === 'ready' ? failureSummary(marts.data.items) : null
+  const gap = marts.kind === 'ready' ? latestGap(marts.data.items) : null
 
   return (
     <section aria-labelledby="health-title">
@@ -73,33 +54,13 @@ export default function HealthIndicators({ machineId, status, anomalies }: Props
       <h3>
         Historical <span className="badge historical">Historical</span>
       </h3>
-      {marts.kind === 'loading' && <p>Loading historical indicators…</p>}
-      {marts.kind === 'not-built' && (
-        <p className="note">
-          The daily analytics are not built yet. Run the ELT chain (<code>iip_elt</code> in
-          Airflow) to build the marts.
-        </p>
-      )}
-      {marts.kind === 'error' && (
-        <div role="alert" className="error">
-          <p>Could not load the historical indicators ({marts.message}).</p>
-          <button
-            type="button"
-            onClick={() => {
-              setMarts({ kind: 'loading' })
-              void refresh()
-            }}
-          >
-            Retry
-          </button>
-        </div>
-      )}
+      <MartsState load={marts} what="historical indicators" onRetry={retry} />
       {marts.kind === 'ready' &&
-        (marts.trends.items.length === 0 ? (
+        (marts.data.items.length === 0 ? (
           <p>No daily data yet.</p>
         ) : (
           <>
-            <p className="note">Marts updated {marts.trends.updated_at} (UTC)</p>
+            <p className="note">Marts updated {marts.data.updated_at} (UTC)</p>
             <dl className="facts">
               <dt>Documented failure windows</dt>
               <dd>

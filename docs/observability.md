@@ -51,6 +51,10 @@ log at most 20 per message, then the number left out (`+24980 more`). They cut f
 characters and escape control and non-ASCII characters, so one message is always one line.
 Raw values and passwords are never logged.
 
+A delivery is retried only after the Kafka client reports it as failed, up to 5 minutes into an
+outage. Until then, a warning without an `event` appears every 30 seconds:
+`still waiting for N Kafka delivery reports`.
+
 ## Counters
 
 - **Processor:** `consumed`, `processed`, `rejected`, `stored`, `skipped_existing`,
