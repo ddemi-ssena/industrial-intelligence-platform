@@ -14,7 +14,14 @@ from dataclasses import asdict, dataclass, field
 from typing import Final, Protocol
 
 from iip_core.events import SensorEvent, ValidationIssue
-from iip_core.processing import DqEntry, dlq_key, dq_entry, process_raw, processor_dlq_record
+from iip_core.processing import (
+    MAX_FIELD_LENGTH,
+    DqEntry,
+    dlq_key,
+    dq_entry,
+    process_raw,
+    processor_dlq_record,
+)
 
 TOPIC_RAW: Final = "sensor.raw"
 TOPIC_PROCESSED: Final = "sensor.processed"
@@ -27,6 +34,7 @@ BACKOFF_MAX_S: Final = 30.0
 WAIT_SLICE_S: Final = 0.5  # stop checks during waits; Ctrl+C is not delivered mid-wait on Windows
 FLUSH_TIMEOUT_S: Final = 30.0
 STATS_INTERVAL_S: Final = 10.0
+MAX_LOGGED_ISSUES: Final = 20
 
 log = logging.getLogger(__name__)
 
@@ -118,9 +126,20 @@ def count_codes(counts: dict[str, int], issues: Iterable[ValidationIssue]) -> No
         counts[code] = counts.get(code, 0) + 1
 
 
-def issue_codes(issues: Iterable[ValidationIssue]) -> list[str]:
-    """`field:code` per issue, safe to log: issues never contain raw values."""
-    return [f"{issue.field or '<message>'}:{issue.code}" for issue in issues]
+def issue_codes(issues: Sequence[ValidationIssue]) -> list[str]:
+    """`field:code` per issue, safe to log: issues never contain raw values, but a field name can
+    come from the message, so names are cut and escaped and the list is bounded."""
+    codes = [
+        f"{_escaped(issue.field) or '<message>'}:{issue.code}"
+        for issue in issues[:MAX_LOGGED_ISSUES]
+    ]
+    if len(issues) > MAX_LOGGED_ISSUES:
+        codes.append(f"+{len(issues) - MAX_LOGGED_ISSUES} more")
+    return codes
+
+
+def _escaped(name: str) -> str:
+    return name[:MAX_FIELD_LENGTH].encode("unicode_escape").decode("ascii")
 
 
 @dataclass

@@ -46,8 +46,10 @@ Airflow keep their own formats.
 | `retry` | processor, scorer | `operation`, `delay_s`; for deliveries also `failed` and `pending` |
 | `fatal` | processor, scorer | the reason is in `message`; the service then exits 1 |
 
-`codes` lists `field:code` pairs ([event-schema.md](event-schema.md)). Raw values and passwords are
-never logged.
+`codes` lists `field:code` pairs ([event-schema.md](event-schema.md)). The processor and the scorer
+log at most 20 per message, then the number left out (`+24980 more`). They cut field names to 200
+characters and escape control and non-ASCII characters, so one message is always one line.
+Raw values and passwords are never logged.
 
 ## Counters
 

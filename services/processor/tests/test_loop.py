@@ -212,6 +212,47 @@ def test_a_malformed_message_goes_to_the_dlq_and_does_not_block_the_batch(
     assert h.commits == [{(lp.TOPIC_RAW, 0): 2}]
 
 
+def _issues(count: int) -> list[ev.ValidationIssue]:
+    return [ev.ValidationIssue(f"f{i}", "unexpected_field") for i in range(count)]
+
+
+def test_logged_issues_are_bounded_and_the_rest_counted() -> None:
+    limit = lp.MAX_LOGGED_ISSUES
+    assert lp.issue_codes(_issues(limit)) == [f"f{i}:unexpected_field" for i in range(limit)]
+    assert lp.issue_codes(_issues(limit + 1)) == [*lp.issue_codes(_issues(limit)), "+1 more"]
+
+
+@pytest.mark.parametrize(
+    ("name", "logged"),
+    [
+        ("", "<message>"),
+        ("sensor_data.TP2", "sensor_data.TP2"),
+        ("a\nWARNING forged", r"a\nWARNING forged"),
+        ("\x1b[31m", r"\x1b[31m"),
+        ("\ud800", r"\ud800"),
+        ("x" * 1_000, "x" * 200),
+    ],
+    ids=["whole message", "sensor", "newline", "escape", "surrogate", "long"],
+)
+def test_logged_field_names_are_cut_and_escaped(name: str, logged: str) -> None:
+    assert lp.issue_codes([ev.ValidationIssue(name, "c")]) == [f"{logged}:c"]
+
+
+def test_a_hostile_message_logs_one_short_line_and_counts_every_code(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    payload = json.loads(GOOD) | {"a\nWARNING forged": 1} | {f"f{i}": 1 for i in range(24_999)}
+    payload["source"] = "other"
+    with caplog.at_level(logging.INFO):
+        stats = Harness([[_raw(0, json.dumps(payload).encode())]]).run().stats
+    [record] = [r for r in caplog.records if vars(r).get("event") == "rejected"]
+    codes = vars(record)["codes"]
+    assert len(codes) == 21 and codes[-1] == "+24981 more"
+    assert r"a\nWARNING forged:unexpected_field" in codes
+    assert len(record.getMessage().splitlines()) == 1 and len(record.getMessage()) < 1_000
+    assert stats.rejected_codes == {"invalid_source": 1, "unexpected_field": 1}
+
+
 def test_dlq_messages_never_produce_output() -> None:
     h = Harness([[_dlq(0, PRODUCER_RECORD), _dlq(1, b"garbage")]])
     assert h.run().exit_code == 0

@@ -231,6 +231,16 @@ def test_invalid_messages_and_progress_carry_fields(caplog: pytest.LogCaptureFix
     assert "SECRET-VALUE" not in str(fields)
 
 
+def test_a_hostile_field_name_stays_on_one_log_line(caplog: pytest.LogCaptureFixture) -> None:
+    payload = json.loads(encode_processed(_event(0))) | {"a\nWARNING forged": 1}
+    bad = Inbound(sl.TOPIC_PROCESSED, 0, 1, MACHINE.encode(), json.dumps(payload).encode())
+    with caplog.at_level(logging.INFO):
+        Harness([[bad]]).scorer().run()
+    [record] = [r for r in caplog.records if vars(r).get("event") == "invalid"]
+    assert vars(record)["codes"] == [r"a\nWARNING forged:unexpected_field"]
+    assert len(record.getMessage().splitlines()) == 1
+
+
 def test_a_redelivered_batch_is_stale_and_writes_nothing_again() -> None:
     batch = [_msg(0, 0), _msg(1, 1)]
     h = Harness([batch, list(batch)], dict([_flag(1.5)]))
