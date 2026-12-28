@@ -20,13 +20,14 @@ The dev and preview servers proxy `/api` to the API on http://127.0.0.1:8100 (`u
 ## Pages
 
 Routing uses `react-router` with real paths; `vite dev` and `vite preview` serve `index.html` for
-any path. Feature 25 adds `/analytics`.
+any path.
 
 | Path | Page |
 |---|---|
 | `/` | Overview |
 | `/machines/:machineId` | Machine Monitoring (the nav's "Machine" link opens `METROPT_COMPRESSOR_01`; the Overview links each machine name) |
 | `/anomalies` | Anomaly Detection |
+| `/analytics` | Analytics and Reports |
 | anything else | Page not found, with a link back to the Overview |
 
 ### Overview (`/`)
@@ -93,3 +94,21 @@ One `/api/stream` connection. The list is live; the trends come from the marts.
 - **States:** without `MLFLOW_TRACKING_URI` the model section says so instead of failing; every
   section has its own loading, empty and error state with Retry, and a failed "Load older
   anomalies" keeps the rows already shown.
+
+### Analytics and Reports (`/analytics`)
+
+Stored history only: no `/api/stream` connection. The data changes with an ELT run (the marts) or
+a training run (the models).
+
+| Section | Reads |
+|---|---|
+| Daily metrics, Failure-window days compared, Anomaly trends | one `/api/analytics/trends?machine_id=` request (marts) |
+| Sensor statistics | `/api/analytics/sensor-stats?machine_id=` (marts): all 15 sensors over every stored day |
+| Model | `/api/models/performance`, the same section as on Anomaly Detection |
+
+- **Comparison:** days overlapping a documented failure window against all other days. Means are
+  weighted by each day's readings, and anomalies are counted per 1,000 readings, because days hold
+  very different numbers of readings. The section says how many days each group has. It describes
+  the data; it does not test significance.
+- **States:** the trends and the sensor statistics load, fail and retry separately. Until the marts
+  are built, both say so.

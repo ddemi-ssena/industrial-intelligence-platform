@@ -65,6 +65,16 @@ describe('App', () => {
     expect(screen.getByText('Loading the machine…')).toBeInTheDocument()
   })
 
+  it('links the Analytics page in the navigation and marks it current there', () => {
+    renderAt('/analytics')
+    const link = within(screen.getByRole('navigation', { name: 'Main' })).getByRole('link', {
+      name: 'Analytics',
+    })
+    expect(link).toHaveAttribute('href', '/analytics')
+    expect(link).toHaveAttribute('aria-current', 'page')
+    expect(screen.getByText('Loading daily metrics…')).toBeInTheDocument()
+  })
+
   it('links the Anomalies page in the navigation and marks it current there', () => {
     renderAt('/anomalies')
     const link = within(screen.getByRole('navigation', { name: 'Main' })).getByRole('link', {

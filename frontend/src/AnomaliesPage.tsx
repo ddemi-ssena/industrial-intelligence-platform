@@ -3,24 +3,19 @@
 // One live stream; on every (re)connect the first page is refetched and merged in, because
 // pub/sub drops what a disconnected client missed.
 import { useCallback, useEffect, useState } from 'react'
-import {
-  fetchAnomalies,
-  fetchModelPerformance,
-  fromEvent,
-  isRegistryNotConfigured,
-  mergeAnomalies,
-} from './anomalyApi'
+import { fetchAnomalies, fromEvent, mergeAnomalies } from './anomalyApi'
 import AnomalyDetails from './AnomalyDetails'
 import AnomalyList, { type ListLoad } from './AnomalyList'
 import AnomalyTrends from './AnomalyTrends'
 import { errorMessage } from './liveApi'
-import ModelInfo, { type ModelLoad } from './ModelInfo'
+import ModelInfo from './ModelInfo'
 import { fetchMachines, type Machine } from './overviewApi'
 import { CONNECTION_TEXT, useLiveStream } from './useLiveStream'
+import { useModelPerformance } from './useModelPerformance'
 
 export default function AnomaliesPage() {
   const [list, setList] = useState<ListLoad>({ kind: 'loading' })
-  const [model, setModel] = useState<ModelLoad>({ kind: 'loading' })
+  const { load: model, retry: retryModel } = useModelPerformance()
   const [machines, setMachines] = useState<Record<string, Machine>>({})
   const [selected, setSelected] = useState<string | null>(null)
 
@@ -82,20 +77,6 @@ export default function AnomaliesPage() {
     )
   }, [])
 
-  const loadModel = useCallback(
-    () =>
-      fetchModelPerformance().then(
-        (performance) => setModel({ kind: 'ready', performance }),
-        (error: unknown) =>
-          setModel(
-            isRegistryNotConfigured(error)
-              ? { kind: 'not-configured' }
-              : { kind: 'error', message: errorMessage(error) },
-          ),
-      ),
-    [],
-  )
-
   const connection = useLiveStream({
     onOpen: () => void refreshList(),
     onAnomaly: (event) =>
@@ -108,12 +89,11 @@ export default function AnomaliesPage() {
 
   useEffect(() => {
     void refreshList()
-    void loadModel()
     void fetchMachines().then(
       (items) => setMachines(Object.fromEntries(items.map((m) => [m.machine_id, m]))),
       () => {}, // names are optional; the list shows the ids
     )
-  }, [refreshList, loadModel])
+  }, [refreshList])
 
   const selectedAnomaly =
     list.kind === 'ready' ? list.items.find((a) => a.anomaly_id === selected) : undefined
@@ -143,13 +123,7 @@ export default function AnomaliesPage() {
             onClose={() => setSelected(null)}
           />
         )}
-        <ModelInfo
-          load={model}
-          onRetry={() => {
-            setModel({ kind: 'loading' })
-            void loadModel()
-          }}
-        />
+        <ModelInfo load={model} onRetry={retryModel} />
         <AnomalyTrends />
       </div>
     </>

@@ -284,5 +284,6 @@ details {
 
 .machine-page {
   display: grid;
+  grid-template-columns: minmax(0, 1fr); /* wide tables scroll inside, not the page */
   gap: 1.5rem;
 }

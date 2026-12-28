@@ -37,8 +37,9 @@ cd frontend && npm run dev                  # dashboard on http://localhost:5173
 
 The Overview page (`/`, [frontend/README.md](../frontend/README.md)) reads `/api/dashboard/summary`,
 `/api/machines`, `/api/machines/{machine_id}/status`, `/api/analytics/trends`, `/api/anomalies`
-and `/api/stream`. `/api/models/performance`, `/api/machines/{machine_id}` and its `/readings`
-are for the pages of features 23-25, and `/api/analytics/sensor-stats` for feature 25.
+and `/api/stream`. The Machine Monitoring page adds `/api/machines/{machine_id}` and its
+`/readings`, the Anomaly Detection page `/api/models/performance`, and the Analytics and Reports
+page `/api/analytics/sensor-stats`.
 
 ## `GET /api/health`
 
