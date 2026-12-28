@@ -8,6 +8,7 @@
 | [Time series and failure records](eda-timeseries.md) | Generated tables and figures behind the EDA report |
 | [Event identity evidence](event-identity.md) | Generated ADR-0004 measurements: timestamp format, collisions, DST date, ID uniqueness |
 | [Resource usage](resources.md) | Memory budget and measurements per milestone |
+| [Consumer throughput](throughput.md) | Measured messages per second of the processor and the scorer (M6) |
 | [Time series delete spike](timeseries-delete-spike.md) | Generated ADR-0002 measurement: deleting individual reading copies from a time series collection (M2) |
 | [Statistical baseline detector](baseline.md) | Generated feature 16 results: chronological split, per-state robust z parameters, flag rates in and around the failure windows (M4) |
 | [Anomaly models and champion](anomaly-models.md) | Generated feature 17b results: Isolation Forest and LOF on steady readings, selection metrics on the failure windows, the `@champion` version (M4) |

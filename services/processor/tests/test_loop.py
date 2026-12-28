@@ -336,6 +336,44 @@ def test_progress_is_logged_every_interval(caplog: pytest.LogCaptureFixture) -> 
     assert "applied=2" in progress[0]
 
 
+def test_rejections_retries_and_progress_carry_fields(caplog: pytest.LogCaptureFixture) -> None:
+    two_codes = json.loads(_valid(1))
+    two_codes["sensor_data"]["TP2"] = "SECRET-VALUE"
+    two_codes["sensor_data"]["TP3"] = "SECRET-VALUE"
+    del two_codes["sensor_data"]["H1"]
+    h = Harness([[_raw(8, json.dumps(two_codes).encode()), _raw(9, b"SECRET-VALUE")]])
+    h.persist_failures = 0
+    h.commit_failures = 1
+    h.delivery_errors = [{0: "broker down"}]
+    original = h.fetch
+
+    def slow_fetch(max_messages: int, timeout: float) -> list[lp.Inbound]:
+        h.now += 11.0
+        return original(max_messages, timeout)
+
+    h.fetch = slow_fetch  # type: ignore[method-assign]
+    with caplog.at_level(logging.INFO):
+        stats = h.run().stats
+    fields = [vars(r) for r in caplog.records if "event" in vars(r)]
+    rejected = [f for f in fields if f["event"] == "rejected"]
+    assert [(f["topic"], f["partition"], f["offset"]) for f in rejected] == [
+        (lp.TOPIC_RAW, 0, 8),
+        (lp.TOPIC_RAW, 0, 9),
+    ]
+    assert len(rejected[0]["codes"]) == 3
+    # Two fields with the same code count the message once.
+    assert stats.rejected == 2 and set(stats.rejected_codes.values()) == {1}
+    assert len(stats.rejected_codes) == 3
+    retries = [f for f in fields if f["event"] == "retry"]
+    assert [(f["operation"], f["delay_s"]) for f in retries] == [("delivery", 0.5), ("commit", 0.5)]
+    assert (retries[0]["failed"], retries[0]["pending"]) == (1, 2)
+    progress = next(f for f in fields if f["event"] == "progress")
+    assert (progress["consumed"], progress["rejected"], progress["retries"]) == (2, 2, 2)
+    assert progress["rejected_codes"] == stats.rejected_codes
+    assert 0 < progress["rate"] < 1
+    assert "SECRET-VALUE" not in str(fields)
+
+
 def test_applied_events_are_counted_in_the_stats() -> None:
     h = Harness([[_raw(0, _valid(0)), _raw(1, _valid(1))], [_raw(2, _valid(2))]])
     result = h.run()

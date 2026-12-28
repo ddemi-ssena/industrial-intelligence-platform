@@ -9,11 +9,11 @@ idempotent, and outputs are deterministic and deduplicated downstream by `event_
 """
 
 import logging
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Callable, Iterable, Sequence
+from dataclasses import asdict, dataclass, field
 from typing import Final, Protocol
 
-from iip_core.events import SensorEvent
+from iip_core.events import SensorEvent, ValidationIssue
 from iip_core.processing import DqEntry, dlq_key, dq_entry, process_raw, processor_dlq_record
 
 TOPIC_RAW: Final = "sensor.raw"
@@ -112,6 +112,17 @@ class StopSignal(Protocol):
     def wait(self, timeout: float) -> bool: ...
 
 
+def count_codes(counts: dict[str, int], issues: Iterable[ValidationIssue]) -> None:
+    """Count one message once under each different issue code it has."""
+    for code in {issue.code for issue in issues}:
+        counts[code] = counts.get(code, 0) + 1
+
+
+def issue_codes(issues: Iterable[ValidationIssue]) -> list[str]:
+    """`field:code` per issue, safe to log: issues never contain raw values."""
+    return [f"{issue.field or '<message>'}:{issue.code}" for issue in issues]
+
+
 @dataclass
 class Stats:
     consumed: int = 0
@@ -123,6 +134,7 @@ class Stats:
     applied: int = 0
     dq_logged: int = 0
     retries: int = 0
+    rejected_codes: dict[str, int] = field(default_factory=dict)  # messages per issue code
 
     def line(self, rate: float) -> str:
         return (
@@ -171,7 +183,11 @@ class Processor:
             now = self.clock()
             if now - last_log >= STATS_INTERVAL_S:
                 rate = (self.stats.consumed - logged_at_count) / (now - last_log)
-                log.info("progress: %s", self.stats.line(rate))
+                log.info(
+                    "progress: %s",
+                    self.stats.line(rate),
+                    extra={"event": "progress", **asdict(self.stats), "rate": rate},
+                )
                 last_log, logged_at_count = now, self.stats.consumed
         return RunResult(self.stats, self.clock() - start)
 
@@ -232,12 +248,21 @@ class Processor:
             output = _Output(TOPIC_PROCESSED, outcome.machine_id.encode(), outcome.processed)
             return output, outcome.event
         self.stats.rejected += 1
+        count_codes(self.stats.rejected_codes, outcome.issues)
+        codes = issue_codes(outcome.issues)
         log.warning(
             "rejected %s[%d]@%d: %s",
             message.topic,
             message.partition,
             message.offset,
-            ", ".join(f"{i.field or '<message>'}:{i.code}" for i in outcome.issues),
+            ", ".join(codes),
+            extra={
+                "event": "rejected",
+                "topic": message.topic,
+                "partition": message.partition,
+                "offset": message.offset,
+                "codes": codes,
+            },
         )
         record = processor_dlq_record(
             outcome, message.topic, message.partition, message.offset, message.key, message.value
@@ -275,6 +300,13 @@ class Processor:
                 len(pending),
                 "; ".join(errors),
                 delay,
+                extra={
+                    "event": "retry",
+                    "operation": "delivery",
+                    "delay_s": delay,
+                    "failed": len(failed_at),
+                    "pending": len(pending),
+                },
             )
             if not self._backoff(delay):
                 return False
@@ -295,7 +327,13 @@ class Processor:
                 return True
             except TransientError as exc:
                 self.stats.retries += 1
-                log.warning("%s failed (%s); retrying in %.1f s", what, exc, delay)
+                log.warning(
+                    "%s failed (%s); retrying in %.1f s",
+                    what,
+                    exc,
+                    delay,
+                    extra={"event": "retry", "operation": what, "delay_s": delay},
+                )
                 if not self._backoff(delay):
                     return False
                 delay = min(delay * 2, BACKOFF_MAX_S)

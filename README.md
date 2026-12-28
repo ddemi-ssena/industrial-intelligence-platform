@@ -118,7 +118,7 @@ docker compose --profile ml down
 | `infra/compose/` | Container init scripts (topics, collections, indexes) and the Airflow, MLflow and Python service images |
 | `scripts/` | One-off CLIs, e.g. `download_dataset.py` |
 | `data/`, `warehouse/` | Local data, not committed. Only `data/reference/` is versioned. |
-| `docs/` | ADRs, concept guides, [event schema](docs/event-schema.md), [MongoDB collections](docs/mongodb.md), [reports](docs/reports/README.md) |
+| `docs/` | ADRs, concept guides, [event schema](docs/event-schema.md), [MongoDB collections](docs/mongodb.md), [logs and counters](docs/observability.md), [reports](docs/reports/README.md) |
 
 ## Milestones
 

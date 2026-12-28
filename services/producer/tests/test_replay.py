@@ -272,6 +272,16 @@ def test_bad_row_goes_to_dlq_and_replay_continues() -> None:
     assert (result.published, result.dlq, result.delivered, result.exit_code) == (2, 1, 3, 0)
 
 
+def test_a_rejected_row_is_an_event(caplog: pytest.LogCaptureFixture) -> None:
+    _run([_row(10, index=10, LPS=0.5)], rp.Pacer(speed=None))
+    [fields] = [vars(r) for r in caplog.records if vars(r).get("event") == "rejected"]
+    assert (fields["row"], fields["source_timestamp"]) == (10, "2020-02-01 00:00:10")
+    assert (fields["topic"], fields["codes"]) == (
+        rp.TOPIC_DLQ,
+        ["sensor_data.LPS:invalid_digital_value"],
+    )
+
+
 def test_dlq_envelope_is_deterministic() -> None:
     row = _row(0, LPS=2.0)
     issues = events.row_to_event(row.timestamp, row.values).issues

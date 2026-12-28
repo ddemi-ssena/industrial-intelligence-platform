@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import uvicorn.config
 from fastapi.testclient import TestClient
 from iip_api import cli, live
 from iip_api import settings as st
@@ -188,6 +189,19 @@ def test_the_api_binds_to_this_machine_unless_told_otherwise(
     assert cli.main([], ENV) == 0
     assert cli.main(["--host", "0.0.0.0"], ENV) == 0
     assert hosts == ["127.0.0.1", "0.0.0.0"]
+
+
+def test_json_logs_take_over_uvicorns_handlers(monkeypatch: pytest.MonkeyPatch) -> None:
+    configs: list[Any] = []
+    monkeypatch.setattr("uvicorn.run", lambda _app, *, log_config, **_: configs.append(log_config))
+    assert cli.main([], ENV) == 0
+    assert cli.main([], {**ENV, "IIP_LOG_FORMAT": "json"}) == 0
+    assert configs[0] is uvicorn.config.LOGGING_CONFIG and configs[1] is None
+
+
+def test_an_unknown_log_format_exits_1(caplog: pytest.LogCaptureFixture) -> None:
+    assert cli.main([], {**ENV, "IIP_LOG_FORMAT": "xml"}) == 1
+    assert "IIP_LOG_FORMAT must be text or json" in caplog.text
 
 
 def test_the_port_option_rejects_a_non_port() -> None:

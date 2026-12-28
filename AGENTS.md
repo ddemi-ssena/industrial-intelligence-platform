@@ -101,6 +101,8 @@ Run Python commands from the repo root and frontend commands from `frontend/`.
   restarts until a champion is trained; see `docs/concepts/docker-compose.md`)
 - Replay through the producer container: `docker compose run --rm producer --speed 60 --limit 1000`
   (profile `replay`, never started by `up`; same options as `iip-producer`)
+- Logs: `IIP_LOG_FORMAT=json` gives one JSON object per line with `event` and counter fields (the
+  containers set it; host runs default to text; see `docs/observability.md`)
 - Start core services (Kafka, MongoDB, Redis): `docker compose --profile core up -d`
   (the one-shot `kafka-init` service creates the Kafka topics, and `mongo-init` creates the
   MongoDB collections, validators and indexes; re-run it with

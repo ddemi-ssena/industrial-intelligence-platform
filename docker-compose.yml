@@ -394,6 +394,7 @@ services:
       <<: *stores
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
       IIP_HEARTBEAT_FILE: /tmp/heartbeat
+      IIP_LOG_FORMAT: json
     depends_on: &worker-depends
       kafka:
         condition: service_healthy
@@ -425,6 +426,7 @@ services:
       <<: *stores
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
       IIP_HEARTBEAT_FILE: /tmp/heartbeat
+      IIP_LOG_FORMAT: json
       MLFLOW_TRACKING_URI: http://mlflow:5000
     depends_on:
       <<: *worker-depends
@@ -451,6 +453,7 @@ services:
       <<: *stores
       MLFLOW_TRACKING_URI: http://mlflow:5000
       IIP_MARTS_DIR: /app/warehouse/marts
+      IIP_LOG_FORMAT: json
     volumes:
       - ./warehouse/marts:/app/warehouse/marts:ro
     ports:
@@ -504,6 +507,7 @@ services:
     init: true
     environment:
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      IIP_LOG_FORMAT: json
     volumes:
       - ./data/raw:/app/data/raw:ro
     depends_on:

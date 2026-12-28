@@ -1,6 +1,7 @@
 """The scorer loop against fakes: what is written, in which order, and what is retried."""
 
 import json
+import logging
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -207,6 +208,27 @@ def test_invalid_and_stale_messages_are_skipped_and_committed() -> None:
     assert (stats.invalid, stats.stale, stats.scored) == (1, 2, 2)
     assert h.scored_rows == [2]
     assert h.commits == [{(sl.TOPIC_PROCESSED, 0): 5}]
+
+
+def test_invalid_messages_and_progress_carry_fields(caplog: pytest.LogCaptureFixture) -> None:
+    bad = Inbound(sl.TOPIC_PROCESSED, 0, 1, MACHINE.encode(), b"SECRET-VALUE")
+    h = Harness([[_msg(0, 5), bad]])
+    original = h.fetch
+
+    def slow_fetch(max_messages: int, timeout: float) -> list[Inbound]:
+        h.now += 10.0
+        return original(max_messages, timeout)
+
+    h.fetch = slow_fetch  # type: ignore[method-assign]
+    with caplog.at_level(logging.INFO):
+        stats = h.scorer().run().stats
+    fields = [vars(r) for r in caplog.records if "event" in vars(r)]
+    [invalid] = [f for f in fields if f["event"] == "invalid"]
+    assert (invalid["topic"], invalid["partition"], invalid["offset"]) == ("sensor.processed", 0, 1)
+    progress = next(f for f in fields if f["event"] == "progress")
+    assert (progress["consumed"], progress["scored"], progress["rate"]) == (2, 1, 0.2)
+    assert progress["invalid_codes"] == stats.invalid_codes and len(stats.invalid_codes) == 1
+    assert "SECRET-VALUE" not in str(fields)
 
 
 def test_a_redelivered_batch_is_stale_and_writes_nothing_again() -> None:

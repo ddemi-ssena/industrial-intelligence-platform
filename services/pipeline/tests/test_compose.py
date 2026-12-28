@@ -49,3 +49,8 @@ def test_containers_use_service_names_and_never_the_host_ports(name: str) -> Non
     env = SERVICES[name]["environment"]
     assert (env["MONGO_HOST"], env["MONGO_PORT"]) == ("mongo", "27017")
     assert (env["REDIS_HOST"], env["REDIS_PORT"]) == ("redis", "6379")
+
+
+@pytest.mark.parametrize("name", ["processor", "scorer", "api", "producer"])
+def test_the_service_containers_log_json(name: str) -> None:
+    assert SERVICES[name]["environment"]["IIP_LOG_FORMAT"] == "json"

@@ -52,7 +52,7 @@ docker compose run --rm producer --speed 60 --limit 1000
 The four Python images come from one `infra/compose/python/Dockerfile`. Each holds only its own service and dependencies, at the versions in `uv.lock`, and runs as a non-root user. `.dockerignore` lets only the workspace into the build, so `.env` and the data never reach an image.
 
 ## Logs
-`docker compose logs -f processor scorer` follows the services. Docker keeps every line by default; here each container keeps at most three files of 10 MB.
+`docker compose logs -f processor scorer` follows the services. The Python services write one JSON object per line there ([observability.md](../observability.md)). Docker keeps every line by default; here each container keeps at most three files of 10 MB.
 
 ## Memory limits
 `mem_limit` caps a container's RAM. If a service exceeds it, *only that container* is killed (OOM). Without limits, one runaway service could exhaust the WSL VM and freeze the whole laptop.

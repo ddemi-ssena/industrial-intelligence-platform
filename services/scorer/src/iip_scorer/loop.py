@@ -11,7 +11,7 @@ can repeat any of them harmlessly.
 import logging
 import math
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from typing import Final, Protocol
 
 from iip_core.anomalies import anomaly_document, anomaly_message
@@ -32,6 +32,8 @@ from iip_processor.loop import (
     Source,
     StopSignal,
     TransientError,
+    count_codes,
+    issue_codes,
 )
 
 TOPIC_PROCESSED: Final = "sensor.processed"
@@ -96,6 +98,7 @@ class Stats:
     stored: int = 0
     counted: int = 0
     retries: int = 0
+    invalid_codes: dict[str, int] = field(default_factory=dict)  # messages per issue code
 
     def line(self, rate: float) -> str:
         return (
@@ -139,7 +142,11 @@ class Scorer:
             now = self.clock()
             if now - last_log >= STATS_INTERVAL_S:
                 rate = (self.stats.consumed - logged_at_count) / (now - last_log)
-                log.info("progress: %s", self.stats.line(rate))
+                log.info(
+                    "progress: %s",
+                    self.stats.line(rate),
+                    extra={"event": "progress", **asdict(self.stats), "rate": rate},
+                )
                 last_log, logged_at_count = now, self.stats.consumed
         return RunResult(self.stats, self.clock() - start)
 
@@ -159,12 +166,21 @@ class Scorer:
             result = decode_processed(message.value)
             if result.event is None:
                 self.stats.invalid += 1
+                count_codes(self.stats.invalid_codes, result.issues)
+                codes = issue_codes(result.issues)
                 log.warning(
                     "skipping invalid %s[%d]@%d: %s",
                     message.topic,
                     message.partition,
                     message.offset,
-                    ", ".join(f"{i.field or '<message>'}:{i.code}" for i in result.issues),
+                    ", ".join(codes),
+                    extra={
+                        "event": "invalid",
+                        "topic": message.topic,
+                        "partition": message.partition,
+                        "offset": message.offset,
+                        "codes": codes,
+                    },
                 )
                 continue
             try:
@@ -262,6 +278,13 @@ class Scorer:
                 len(pending),
                 "; ".join(errors),
                 delay,
+                extra={
+                    "event": "retry",
+                    "operation": "delivery",
+                    "delay_s": delay,
+                    "failed": len(failed_at),
+                    "pending": len(pending),
+                },
             )
             if not self._backoff(delay):
                 return False
@@ -282,7 +305,13 @@ class Scorer:
                 return True
             except TransientError as exc:
                 self.stats.retries += 1
-                log.warning("%s failed (%s); retrying in %.1f s", what, exc, delay)
+                log.warning(
+                    "%s failed (%s); retrying in %.1f s",
+                    what,
+                    exc,
+                    delay,
+                    extra={"event": "retry", "operation": what, "delay_s": delay},
+                )
                 if not self._backoff(delay):
                     return False
                 delay = min(delay * 2, BACKOFF_MAX_S)

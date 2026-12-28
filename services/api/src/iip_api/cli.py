@@ -11,7 +11,9 @@ from collections.abc import Mapping, Sequence
 from typing import Final
 
 import uvicorn
+from iip_core.logs import JsonFormatter, log_handler
 from mlflow.tracking import MlflowClient
+from uvicorn.config import LOGGING_CONFIG
 
 from iip_api import settings as st
 from iip_api.app import create_app
@@ -57,10 +59,19 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
 
 def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None) -> int:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    env = os.environ if env is None else env
+    try:
+        handler = log_handler(env, "iip-api")
+    except ValueError as exc:
+        log.error("%s", exc)
+        return 1
+    logging.basicConfig(level=logging.INFO, handlers=[handler])
+    # In JSON mode uvicorn must not install its own text handlers: its startup and access lines
+    # then reach the root handler like every other line.
+    uvicorn_logs = None if isinstance(handler.formatter, JsonFormatter) else LOGGING_CONFIG
     args = parse_args(argv)
     try:
-        settings = st.settings_from_env(os.environ if env is None else env)
+        settings = st.settings_from_env(env)
     except ValueError as exc:
         log.error("%s", exc)
         return 1
@@ -75,5 +86,11 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
         marts_dir=settings.marts_dir,
         registry=None if uri is None else MlflowClient(tracking_uri=uri),
     )
-    uvicorn.run(app, host=args.host, port=args.port, timeout_graceful_shutdown=SHUTDOWN_GRACE_S)
+    uvicorn.run(
+        app,
+        host=args.host,
+        port=args.port,
+        timeout_graceful_shutdown=SHUTDOWN_GRACE_S,
+        log_config=uvicorn_logs,
+    )
     return 0

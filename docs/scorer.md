@@ -37,6 +37,8 @@ core and `ml` profiles together is the streaming scenario plus MLflow; its memor
 
 A stats line every 10 s counts `consumed`, `scored`, `transition`, `missing`, `invalid`, `stale`,
 `anomalies`, `stored` (new MongoDB records), `counted` (new Redis counts) and `retries`.
+With `IIP_LOG_FORMAT=json` they are fields ([observability.md](observability.md)); measured rates are
+in [reports/throughput.md](reports/throughput.md).
 
 ## Model
 

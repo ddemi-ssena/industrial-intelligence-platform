@@ -17,6 +17,7 @@ from datetime import datetime
 from pathlib import Path
 from types import FrameType
 
+from iip_core.logs import log_handler
 from iip_dataset.load import load_parquet
 from iip_dataset.prepare import PARQUET_NAME
 
@@ -124,7 +125,11 @@ def _install_stop_handlers(stop: threading.Event) -> None:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    try:
+        logging.basicConfig(level=logging.INFO, handlers=[log_handler(os.environ, "iip-producer")])
+    except ValueError as exc:
+        log.error("%s", exc)
+        return 1
     args = parse_args(argv)
     if args.start and args.end and args.start > args.end:
         log.error("--start %s is after --end %s", args.start, args.end)
@@ -169,6 +174,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         result.stopped,
         result.elapsed_s,
         result.resume_from or "-",
+        extra={
+            "event": "summary",
+            "read": result.rows_read,
+            "published": result.published,
+            "dlq": result.dlq,
+            "delivered": result.delivered,
+            "failed": result.failed,
+            "unconfirmed": result.unconfirmed,
+            "stopped": result.stopped,
+            "elapsed_s": result.elapsed_s,
+            "resume_from": result.resume_from,
+        },
     )
     if result.exit_code:
         log.error(

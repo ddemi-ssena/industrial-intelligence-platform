@@ -12,6 +12,7 @@ import os
 from collections.abc import Mapping, Sequence
 from typing import Final
 
+from iip_core.logs import log_handler
 from pymongo.errors import PyMongoError
 
 from iip_processor import reconcile as rc
@@ -63,8 +64,12 @@ def exit_code(conflicts: int, done_without_copy: int) -> int:
 
 
 def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None) -> int:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     env = os.environ if env is None else env
+    try:
+        logging.basicConfig(level=logging.INFO, handlers=[log_handler(env, "iip-reconcile")])
+    except ValueError as exc:
+        log.error("%s", exc)
+        return 1
     args = parse_args(argv)
     try:
         settings = settings_from_env(env)

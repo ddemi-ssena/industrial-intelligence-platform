@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Final
 
 from iip_core.events import DEFAULT_MACHINE_ID
+from iip_core.logs import log_handler
 from iip_core.machine_events import FAILURE, failure_event
 from iip_dataset.errors import SchemaError
 from iip_dataset.reference import load_failure_intervals
@@ -114,8 +115,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
 
 def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None) -> int:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     env = os.environ if env is None else env
+    try:
+        logging.basicConfig(level=logging.INFO, handlers=[log_handler(env, "iip-load-events")])
+    except ValueError as exc:
+        log.error("%s", exc)
+        return 1
     args = parse_args(argv)
     try:
         settings = ms.settings_from_env(env)

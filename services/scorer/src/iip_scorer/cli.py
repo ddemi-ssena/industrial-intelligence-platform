@@ -9,9 +9,11 @@ import signal
 import threading
 import time
 from collections.abc import Mapping, Sequence
+from dataclasses import asdict
 from types import FrameType
 from typing import Final
 
+from iip_core.logs import log_handler
 from iip_processor import kafka_io as kio
 from iip_processor import mongo_store as ms
 from iip_processor import redis_state as rs
@@ -75,8 +77,12 @@ def _install_stop_handlers(stop: threading.Event) -> None:
 
 
 def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None) -> int:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     env = os.environ if env is None else env
+    try:
+        logging.basicConfig(level=logging.INFO, handlers=[log_handler(env, "iip-scorer")])
+    except ValueError as exc:
+        log.error("%s", exc)
+        return 1
     args = parse_args(argv, env)
     try:
         settings = ms.settings_from_env(env)
@@ -137,7 +143,9 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
     try:
         result = scorer.run()
     except FatalError as exc:
-        log.error("%s; stopping without committing the current batch", exc)
+        log.error(
+            "%s; stopping without committing the current batch", exc, extra={"event": "fatal"}
+        )
         return 1
     finally:
         consumer.close()
@@ -146,7 +154,18 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
 
     stats = result.stats
     rate = stats.consumed / result.elapsed_s if result.elapsed_s > 0 else 0.0
-    log.info("summary: %s elapsed=%.1fs", stats.line(rate), result.elapsed_s)
+    log.info(
+        "summary: %s elapsed=%.1fs",
+        stats.line(rate),
+        result.elapsed_s,
+        extra={
+            "event": "summary",
+            **asdict(stats),
+            "rate": rate,
+            "elapsed_s": result.elapsed_s,
+            "exit_code": result.exit_code,
+        },
+    )
     if result.exit_code:
         log.error(
             "stopped before the last batch was confirmed; its offsets were not committed, so the "

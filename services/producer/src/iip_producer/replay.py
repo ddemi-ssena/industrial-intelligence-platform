@@ -261,8 +261,21 @@ def replay(
             topic, value = TOPIC_RAW, encode_event(result.event)
         else:
             topic, value = TOPIC_DLQ, dlq_envelope(row, result.issues, machine_id)
-            codes = ", ".join(f"{i.field}:{i.code}" for i in result.issues)
-            log.warning("row %s (%s) rejected to %s: %s", row.index, row.timestamp, topic, codes)
+            codes = [f"{i.field}:{i.code}" for i in result.issues]
+            log.warning(
+                "row %s (%s) rejected to %s: %s",
+                row.index,
+                row.timestamp,
+                topic,
+                ", ".join(codes),
+                extra={
+                    "event": "rejected",
+                    "row": row.index,
+                    "source_timestamp": row.timestamp,
+                    "topic": topic,
+                    "codes": codes,
+                },
+            )
         callback = tracker.track(position, row.timestamp, topic)
         if not sink.publish(topic, machine_id.encode(), value, callback):
             tracker.forget(position)
