@@ -80,7 +80,9 @@ def test_processing_is_deterministic_and_keeps_analog_values() -> None:
 # ------------------------------------------------------------------ rejections
 
 
-@pytest.mark.parametrize("value", [None, b"", b"not json", b"\xff\xfe", b"[" * 100_000])
+@pytest.mark.parametrize(
+    "value", [None, b"", b"not json", b"\xff\xfe", b"[" * 100_000, b"1" * 5_000]
+)
 def test_unparseable_values_are_invalid_json(value: bytes | None) -> None:
     outcome = pr.process_raw(KEY, value)
     assert _codes(outcome) == [("", "invalid_json")]
@@ -100,6 +102,20 @@ def test_malformed_context_fields_are_not_carried() -> None:
     outcome = pr.process_raw(KEY, json.dumps(payload).encode())
     assert (outcome.event_id, outcome.machine_id, outcome.timestamp) == (None, None, None)
     assert ("key", "key_mismatch") not in _codes(outcome)
+
+
+@pytest.mark.parametrize("machine", ["\ud800", "é" * 150_000])
+def test_an_unusable_machine_id_is_rejected_and_not_carried(machine: str) -> None:
+    payload = {**json.loads(_raw()), "machine_id": machine}
+    outcome = pr.process_raw(b"k", json.dumps(payload).encode())
+    assert _codes(outcome) == [("machine_id", "invalid_machine_id")]
+    assert outcome.machine_id is None and pr.dlq_key(outcome, b"k") == b"k"
+
+
+def test_an_integer_beyond_the_float_range_is_rejected() -> None:
+    assert _codes(pr.process_raw(KEY, _bad(TP2=10**400))) == [
+        ("sensor_data.TP2", "non_finite_value")
+    ]
 
 
 @pytest.mark.parametrize("key", [None, b"OTHER", b"\xff"])
@@ -232,6 +248,63 @@ def test_a_value_at_the_limit_is_embedded_whole_without_new_fields() -> None:
     assert "original_truncated" not in parsed and "original_size" not in parsed
 
 
+def _with_unknown_fields(names: list[str], **overrides: object) -> bytes:
+    payload = {**json.loads(_raw()), **overrides, **dict.fromkeys(names, 1)}
+    return json.dumps(payload, separators=(",", ":")).encode()
+
+
+def test_many_issues_are_cut_and_counted() -> None:
+    _, parsed = _record(_with_unknown_fields([f"f{i:05d}" for i in range(25_000)]))
+    issues = parsed["issues"]
+    assert isinstance(issues, list) and len(issues) == pr.MAX_ISSUES
+    assert issues[0] == {"field": "f00000", "code": "unexpected_field"}
+    assert parsed["issues_total"] == 25_000
+
+
+def test_exactly_the_issue_limit_adds_no_field() -> None:
+    _, parsed = _record(_with_unknown_fields([f"f{i}" for i in range(pr.MAX_ISSUES)]))
+    assert "issues_total" not in parsed
+
+
+def test_an_issue_field_name_is_bounded_and_storable() -> None:
+    raw, parsed = _record(_with_unknown_fields(["\ud800" + "x" * 1_000]))
+    assert parsed["issues"] == [{"field": "?" + "x" * 199, "code": "unexpected_field"}]
+    assert pr.dq_entry(raw).stage == "processor"
+
+
+@pytest.mark.parametrize(
+    ("key", "embedded"),
+    [("a" * 1_023 + "é", "a" * 1_023), ("a" * 5_000, "a" * 1_024), (b"\xff" * 2_000, None)],
+)
+def test_a_long_key_is_cut_and_not_reused(key: str | bytes, embedded: str | None) -> None:
+    raw_key = key if isinstance(key, bytes) else key.encode()
+    outcome = pr.process_raw(raw_key, b"bad")
+    parsed = json.loads(pr.processor_dlq_record(outcome, "sensor.raw", 0, 1, raw_key, b"bad"))
+    assert (parsed["key"], parsed["key_size"]) == (embedded, len(raw_key))
+    assert pr.dlq_key(outcome, raw_key) is None
+
+
+def test_a_key_at_the_limit_is_kept_whole() -> None:
+    key = b"k" * pr.MAX_KEY_BYTES
+    outcome = pr.process_raw(key, b"bad")
+    parsed = json.loads(pr.processor_dlq_record(outcome, "sensor.raw", 0, 1, key, b"bad"))
+    assert parsed["key"] == key.decode() and "key_size" not in parsed
+    assert pr.dlq_key(outcome, key) == key
+
+
+def test_the_largest_record_and_key_fit_in_a_kafka_message() -> None:
+    names = [f"{i:03d}" + "\U0001f600" * 300 for i in range(300)]  # 12 bytes per character
+    value = b"\x01" * 70_000  # six bytes per character
+    key = b"\x01" * pr.MAX_KEY_BYTES
+    issues = pr.process_raw(key, _with_unknown_fields(names, machine_id="")).issues
+    outcome = pr.RawOutcome(None, issues, FIRST_ID, "\U0001f600" * ev.MAX_MACHINE_ID_LENGTH)
+    record = pr.processor_dlq_record(outcome, "sensor.raw", 0, 1, key, value)
+    message_key = pr.dlq_key(outcome, key)
+    assert message_key is not None
+    assert 600_000 < len(record) + len(message_key) < 1_000_000
+    assert pr.dq_entry(record).stage == "processor"
+
+
 def test_a_truncated_record_is_still_a_processor_entry() -> None:
     raw, parsed = _record(b"\x01" * 200_000)
     entry = pr.dq_entry(raw)
@@ -316,6 +389,15 @@ def test_processor_record_with_null_context() -> None:
         b'{"stage":"producer","issues":[{"field":"a"}]}',
         b'{"stage":"producer","issues":[],"original":{"$where":1}}',
         b'{"stage":"processor","issues":[],"a.b":1}',
+        b'{"stage":"producer","issues":[],"x":{"a\\u0000b":1}}',
+        b'{"stage":"producer","issues":[],"x":9223372036854775808}',
+        b'{"stage":"producer","issues":[],"x":-9223372036854775809}',
+        b'{"stage":"producer","issues":[],"x":' + b"1" * 5_000 + b"}",
+        b'{"stage":"producer","issues":[],"x":["\\ud800"]}',
+        b'{"stage":"producer","issues":[],"\\ud800":1}',
+        b'{"stage":"producer","issues":[],"machine_id":"\\ud800",'
+        b'"source_timestamp":"2020-02-01 00:00:00"}',
+        b'{"stage":"producer","issues":[],"x":' + b"[" * 50 + b"]" * 50 + b"}",
     ],
 )
 def test_anything_else_is_unknown_and_kept_as_text(value: bytes | None) -> None:
@@ -324,6 +406,15 @@ def test_anything_else_is_unknown_and_kept_as_text(value: bytes | None) -> None:
     assert entry.issues == () and entry.record is None
     assert entry.record_text == (value or b"").decode("utf-8", "replace")
     assert entry.id == _id(value or b"")
+
+
+def test_a_record_at_the_storage_limits_is_kept_as_a_document() -> None:
+    value = (
+        b'{"stage":"producer","issues":[],"low":-9223372036854775808,"high":9223372036854775807,'
+        b'"nul":"a\\u0000b","deep":' + b"[" * 49 + b"]" * 49 + b"}"
+    )
+    entry = pr.dq_entry(value)
+    assert entry.stage == "producer" and entry.record == json.loads(value)
 
 
 def test_same_record_gives_the_same_entry_id() -> None:

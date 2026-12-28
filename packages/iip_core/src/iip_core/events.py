@@ -18,6 +18,8 @@ DATASET: Final = "metropt3"
 SOURCE: Final = "metropt3"
 EVENT_TYPE: Final = "SENSOR_READING"
 DEFAULT_MACHINE_ID: Final = "METROPT_COMPRESSOR_01"
+# The ID is the Kafka key and is repeated in every output, so its length bounds message sizes.
+MAX_MACHINE_ID_LENGTH: Final = 128
 
 ANALOG_SENSORS: Final = (
     "TP2",
@@ -104,6 +106,25 @@ def is_event_id(text: str) -> bool:
     return _EVENT_ID.fullmatch(text) is not None
 
 
+def is_encodable(text: str) -> bool:
+    """Whether `text` can be written as UTF-8. JSON escapes such as `\\ud800` can decode to a
+    lone surrogate, which cannot."""
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def machine_id_issue(machine_id: str) -> str | None:
+    """The issue code of an unusable machine ID, or `None` when it is usable."""
+    if not machine_id.strip():
+        return "empty_machine_id"
+    if len(machine_id) > MAX_MACHINE_ID_LENGTH or not is_encodable(machine_id):
+        return "invalid_machine_id"
+    return None
+
+
 def source_literal(ts: datetime) -> str:
     """The source CSV form of a timestamp, `YYYY-MM-DD HH:MM:SS`."""
     return _fmt(ts, " ", "")
@@ -150,11 +171,12 @@ def row_to_event(
 ) -> ValidationResult:
     """Convert one source row into an event, or every issue that prevents it. Never raises.
 
-    A non-canonical source literal is reported as `timestamp: invalid_timestamp` and a blank
-    machine as `machine_id: empty_machine_id`; sensor issues are reported alongside them.
+    A non-canonical source literal is reported as `timestamp: invalid_timestamp` and an unusable
+    machine with its `machine_id_issue` code; sensor issues are reported alongside them.
     """
     ts = _parse(source_timestamp, _SOURCE_TS, _SOURCE_FORMAT)
-    if ts is not None and machine_id.strip():
+    machine_issue = machine_id_issue(machine_id)
+    if ts is not None and machine_issue is None:
         return validate_event(
             {
                 "event_id": event_id(machine_id, source_timestamp),
@@ -166,8 +188,8 @@ def row_to_event(
             }
         )
     issues: list[ValidationIssue] = []
-    if not machine_id.strip():
-        issues.append(ValidationIssue("machine_id", "empty_machine_id"))
+    if machine_issue is not None:
+        issues.append(ValidationIssue("machine_id", machine_issue))
     if ts is None:
         issues.append(ValidationIssue("timestamp", "invalid_timestamp"))
     sensor_issues, _ = _check_sensors(values)
@@ -195,7 +217,7 @@ def decode_event(raw: bytes) -> ValidationResult:
     """Parse and validate one wire message. Never raises on malformed input."""
     try:
         payload = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):
+    except (ValueError, RecursionError):  # also bad UTF-8 and integers with too many digits
         return ValidationResult(None, (ValidationIssue("", "invalid_json"),))
     return validate_event(payload)
 
@@ -215,7 +237,10 @@ def _check_sensors(data: Mapping[str, object]) -> tuple[list[ValidationIssue], d
         elif not _is_number(value):
             issues.append(ValidationIssue(field, "wrong_type"))
         else:
-            number = float(value)  # type: ignore[arg-type]
+            try:
+                number = float(value)  # type: ignore[arg-type]
+            except OverflowError:  # an integer beyond the float range
+                number = math.inf
             if not math.isfinite(number):
                 issues.append(ValidationIssue(field, "non_finite_value"))
             elif name in DIGITAL_SENSORS and number not in (0.0, 1.0):
@@ -255,8 +280,9 @@ def validate_event(payload: object) -> ValidationResult:
     ident, machine, ts_text = text("event_id"), text("machine_id"), text("timestamp")
     if ident is not None and not _EVENT_ID.fullmatch(ident):
         flag("event_id", "invalid_event_id")
-    if machine is not None and not machine.strip():
-        flag("machine_id", "empty_machine_id")
+    machine_issue = machine_id_issue(machine) if machine is not None else None
+    if machine_issue is not None:
+        flag("machine_id", machine_issue)
     ts = _parse(ts_text, _WIRE_TS, _WIRE_FORMAT) if ts_text is not None else None
     if ts_text is not None and ts is None:
         flag("timestamp", "invalid_timestamp")

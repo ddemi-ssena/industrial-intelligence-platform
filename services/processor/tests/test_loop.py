@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 
 import pytest
 from iip_core import events as ev
-from iip_core.processing import process_raw
+from iip_core.processing import dq_entry, process_raw
 from iip_processor import loop as lp
 
 MACHINE = ev.DEFAULT_MACHINE_ID
@@ -174,6 +174,42 @@ def test_routes_raw_and_mirrors_dlq_then_commits() -> None:
     assert h.persisted == [[json.loads(_valid(0))["event_id"]]]
     assert (result.stats.consumed, result.stats.processed, result.stats.rejected) == (3, 1, 1)
     assert result.stats.dq_logged == 1
+
+
+GOOD = _valid(0)
+LONG_MACHINE = "é" * 150_000
+
+
+@pytest.mark.parametrize(
+    ("bad", "key", "code"),
+    [
+        (GOOD.replace(b'"TP2":1.5', b'"TP2":1' + b"0" * 400), KEY, "non_finite_value"),
+        (GOOD.replace(b'"TP2":1.5', b'"TP2":1' + b"0" * 5_000), KEY, "invalid_json"),
+        (GOOD.replace(KEY, b"\\ud800"), KEY, "invalid_machine_id"),
+        (GOOD.replace(KEY, LONG_MACHINE.encode()), LONG_MACHINE.encode(), "invalid_machine_id"),
+        (
+            json.dumps(json.loads(GOOD) | {f"f{i}": 1 for i in range(25_000)}).encode(),
+            KEY,
+            "unexpected_field",
+        ),
+    ],
+    ids=["400 digits", "5000 digits", "surrogate", "long machine", "25000 fields"],
+)
+def test_a_malformed_message_goes_to_the_dlq_and_does_not_block_the_batch(
+    bad: bytes, key: bytes, code: str
+) -> None:
+    h = Harness([[_raw(0, GOOD), _raw(1, bad, key=key)]])
+    result = h.run()
+
+    assert result.exit_code == 0
+    assert h.persisted == [[json.loads(GOOD)["event_id"]]]
+    [(_, _, processed), (topic, dlq_key, record)] = h.sent
+    assert processed == process_raw(KEY, GOOD).processed
+    assert topic == lp.TOPIC_DLQ
+    assert json.loads(record)["issues"][0]["code"] == code
+    assert len(record) + len(dlq_key or b"") < 1_000_000  # librdkafka's default message limit
+    assert dq_entry(record).stage == "processor"
+    assert h.commits == [{(lp.TOPIC_RAW, 0): 2}]
 
 
 def test_dlq_messages_never_produce_output() -> None:

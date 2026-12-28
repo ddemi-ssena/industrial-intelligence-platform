@@ -20,7 +20,9 @@ from iip_core.events import (
     ValidationIssue,
     ValidationResult,
     event_id,
+    is_encodable,
     is_event_id,
+    machine_id_issue,
     parse_source_timestamp,
     parse_wire_timestamp,
     validate_event,
@@ -42,9 +44,16 @@ ANALOG_BOUNDS: Final[Mapping[str, tuple[float, float]]] = {
     "Motor_current": (-1.0, 50.0),
 }
 
-# The processor DLQ record embeds at most this many bytes of the rejected value, so the record
-# stays far below the broker's ~1 MB message limit even when every byte needs JSON escaping.
+# Bounds on what a processor DLQ record embeds from the rejected message, so the record and its key
+# stay below Kafka's 1,000,000-byte client limit even when every character needs JSON escaping.
 MAX_ORIGINAL_BYTES: Final = 65_536
+MAX_KEY_BYTES: Final = 1_024
+MAX_ISSUES: Final = 100
+MAX_FIELD_LENGTH: Final = 200
+
+# How many levels deep a DLQ record may nest and still be stored as a document.
+MAX_RECORD_DEPTH: Final = 50
+_INT64: Final = 2**63
 
 STAGE_PRODUCER: Final = "producer"
 STAGE_PROCESSOR: Final = "processor"
@@ -108,7 +117,7 @@ def decode_processed(raw: bytes | None) -> ValidationResult:
         return ValidationResult(None, (ValidationIssue("", "missing_value"),))
     try:
         payload = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):
+    except (ValueError, RecursionError):
         return ValidationResult(None, (ValidationIssue("", "invalid_json"),))
     if not isinstance(payload, dict):
         return ValidationResult(None, (ValidationIssue("", "not_an_object"),))
@@ -212,14 +221,14 @@ def process_raw(key: bytes | None, value: bytes | None) -> RawOutcome:
     """Validate, range-check and clean one `sensor.raw` message. Never raises."""
     try:
         payload: object = json.loads((value or b"").decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):
+    except (ValueError, RecursionError):
         return RawOutcome(None, (ValidationIssue("", "invalid_json"),))
 
     ident = _text(payload, "event_id")
     machine = _text(payload, "machine_id")
     ts_text = _text(payload, "timestamp")
     context_id = ident if ident is not None and is_event_id(ident) else None
-    context_machine = machine if machine is not None and machine.strip() else None
+    context_machine = machine if machine is not None and machine_id_issue(machine) is None else None
     context_ts = parse_wire_timestamp(ts_text) if ts_text is not None else None
 
     result = validate_event(payload)
@@ -247,8 +256,15 @@ def process_raw(key: bytes | None, value: bytes | None) -> RawOutcome:
 
 
 def dlq_key(outcome: RawOutcome, key: bytes | None) -> bytes | None:
-    """The DLQ message key: the parsed machine, else the original key."""
-    return outcome.machine_id.encode() if outcome.machine_id is not None else key
+    """The DLQ message key: the parsed machine, else the original key unless it is too long."""
+    if outcome.machine_id is not None:
+        return outcome.machine_id.encode()
+    return key if key is not None and len(key) <= MAX_KEY_BYTES else None
+
+
+def _field_name(name: str) -> str:
+    """A bounded field path. Lone surrogates become `?`, so the record can be stored."""
+    return name[:MAX_FIELD_LENGTH].encode("utf-8", "replace").decode("utf-8")
 
 
 def processor_dlq_record(
@@ -261,11 +277,18 @@ def processor_dlq_record(
 ) -> bytes:
     """The processor-stage DLQ value. No wall-clock fields: the same message always
     produces the same bytes. A value longer than `MAX_ORIGINAL_BYTES` is embedded truncated,
-    with `original_truncated` and its full `original_size`."""
+    with `original_truncated` and its full `original_size`; a cut issue list adds `issues_total`
+    and a cut key adds `key_size`."""
     raw = value or b""
     record: dict[str, object] = {
         "stage": STAGE_PROCESSOR,
-        "issues": [{"field": i.field, "code": i.code} for i in outcome.issues],
+        "issues": [
+            {"field": _field_name(i.field), "code": i.code} for i in outcome.issues[:MAX_ISSUES]
+        ],
+    }
+    if len(outcome.issues) > MAX_ISSUES:
+        record["issues_total"] = len(outcome.issues)
+    record |= {
         "event_id": outcome.event_id,
         "machine_id": outcome.machine_id,
         "timestamp": None if outcome.timestamp is None else wire_timestamp(outcome.timestamp),
@@ -274,6 +297,10 @@ def processor_dlq_record(
         "source_offset": offset,
         "key": _utf8(key),
     }
+    if key is not None and len(key) > MAX_KEY_BYTES:
+        if record["key"] is not None:
+            record["key"] = key[:MAX_KEY_BYTES].decode("utf-8", "ignore")
+        record["key_size"] = len(key)
     # Text or base64 is decided on the full value; only the embedded copy is bounded.
     kept = raw[:MAX_ORIGINAL_BYTES]
     if _utf8(raw) is not None:
@@ -296,16 +323,24 @@ def _utf8(raw: bytes | None) -> str | None:
         return None
 
 
-def _storable(value: object) -> bool:
-    """MongoDB-safe field names throughout: no `$` prefix and no `.`."""
+def _storable(value: object, depth: int = 1) -> bool:
+    """Whether MongoDB can store a decoded JSON value: safe field names (no `$` prefix, `.` or
+    NUL), encodable text, 64-bit integers and at most `MAX_RECORD_DEPTH` levels."""
+    if isinstance(value, str):
+        return is_encodable(value)
+    if isinstance(value, int):
+        return -_INT64 <= value < _INT64
     if isinstance(value, dict):
-        return all(
-            isinstance(k, str) and not k.startswith("$") and "." not in k and _storable(v)
-            for k, v in value.items()
+        return depth <= MAX_RECORD_DEPTH and all(
+            _storable_name(k) and _storable(v, depth + 1) for k, v in value.items()
         )
     if isinstance(value, list):
-        return all(_storable(v) for v in value)
+        return depth <= MAX_RECORD_DEPTH and all(_storable(v, depth + 1) for v in value)
     return True
+
+
+def _storable_name(name: str) -> bool:
+    return not name.startswith("$") and "." not in name and "\0" not in name and is_encodable(name)
 
 
 def _issues(value: object) -> tuple[ValidationIssue, ...] | None:
@@ -346,7 +381,7 @@ def dq_entry(value: bytes | None) -> DqEntry:
     try:
         payload: object = json.loads(raw.decode("utf-8"))
         storable = _storable(payload)
-    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):
+    except (ValueError, RecursionError):
         return unknown
     if not isinstance(payload, dict) or not storable:
         return unknown

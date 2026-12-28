@@ -130,7 +130,12 @@ def test_valid_payload_passes() -> None:
 
 @pytest.mark.parametrize(
     ("raw", "code"),
-    [(b"{not json", "invalid_json"), (b"\xff\xfe", "invalid_json"), (b"[1, 2]", "not_an_object")],
+    [
+        (b"{not json", "invalid_json"),
+        (b"\xff\xfe", "invalid_json"),
+        (b"1" * 5_000, "invalid_json"),  # more digits than Python converts
+        (b"[1, 2]", "not_an_object"),
+    ],
 )
 def test_decode_rejects_bad_bytes(raw: bytes, code: str) -> None:
     result = ev.decode_event(raw)
@@ -158,6 +163,8 @@ def test_deeply_nested_json_is_reported_not_raised() -> None:
         ({"event_id": "abc"}, [("event_id", "invalid_event_id")]),
         ({"event_id": "mp3-" + "0" * 32}, [("event_id", "event_id_mismatch")]),
         ({"machine_id": " "}, [("machine_id", "empty_machine_id")]),
+        ({"machine_id": "\ud800"}, [("machine_id", "invalid_machine_id")]),
+        ({"machine_id": "m" * 129}, [("machine_id", "invalid_machine_id")]),
         ({"machine_id": "OTHER"}, [("event_id", "event_id_mismatch")]),
         ({"timestamp": "2020-02-01 00:00:00"}, [("timestamp", "invalid_timestamp")]),
         ({"timestamp": "2020-02-30T00:00:00Z"}, [("timestamp", "invalid_timestamp")]),
@@ -179,6 +186,7 @@ def test_field_issue_codes(overrides: dict[str, object], expected: list[tuple[st
         ({"TP2": "1.5"}, [("sensor_data.TP2", "wrong_type")]),
         ({"COMP": True}, [("sensor_data.COMP", "wrong_type")]),
         ({"TP2": float("inf")}, [("sensor_data.TP2", "non_finite_value")]),
+        ({"TP2": 10**400}, [("sensor_data.TP2", "non_finite_value")]),
         ({"MPG": 2}, [("sensor_data.MPG", "invalid_digital_value")]),
         ({"Speed": 1.0}, [("sensor_data.Speed", "unexpected_sensor")]),
     ],
@@ -245,6 +253,20 @@ def test_row_to_event_reports_bad_literal_without_raising() -> None:
     result = ev.row_to_event("2020-02-01T00:00:00", _values())
     assert result.event is None
     assert [(i.field, i.code) for i in result.issues] == [("timestamp", "invalid_timestamp")]
+
+
+@pytest.mark.parametrize("machine", ["\ud800", "m" * (ev.MAX_MACHINE_ID_LENGTH + 1)])
+def test_row_to_event_reports_an_unusable_machine_without_raising(machine: str) -> None:
+    result = ev.row_to_event(FIRST_ROW, _values(TP2=10**400), machine)
+    assert [(i.field, i.code) for i in result.issues] == [
+        ("machine_id", "invalid_machine_id"),
+        ("sensor_data.TP2", "non_finite_value"),
+    ]
+
+
+def test_the_longest_machine_id_is_valid() -> None:
+    event = ev.build_event(FIRST_ROW, _values(), "é" * ev.MAX_MACHINE_ID_LENGTH)
+    assert ev.decode_event(ev.encode_event(event)).event == event
 
 
 def test_row_to_event_reports_bad_digital_value() -> None:

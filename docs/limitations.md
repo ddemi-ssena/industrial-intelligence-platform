@@ -64,9 +64,6 @@ What this project does not do, what was not measured, and how far its results ca
 
 ## Known defects
 
-- **A hand-written message on `sensor.dlq` can stop the processor.** A record with a NUL character
-  in a key, or a number larger than 64 bits, fails to store, and the processor stops on it again
-  after every restart. The producer and the processor never write such records themselves.
 - **Stopping the processor can take about 30 seconds while Kafka is down.** It finishes waiting for
   its deliveries first. During a long Kafka outage it can also queue the same output several times;
   consumers remove the repeats by `event_id`.

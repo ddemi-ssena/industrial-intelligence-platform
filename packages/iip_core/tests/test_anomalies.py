@@ -89,6 +89,7 @@ def test_a_processed_message_decodes_to_its_event() -> None:
     [
         (None, "missing_value"),
         (b"\xff", "invalid_json"),
+        (b"1" * 5_000, "invalid_json"),
         (b"[]", "not_an_object"),
     ],
 )
@@ -106,6 +107,17 @@ def test_a_processed_message_needs_its_version() -> None:
     payload["processing_version"] = 1
     result = decode_processed(json.dumps(payload).encode())
     assert [(i.field, i.code) for i in result.issues] == [("processing_version", "wrong_type")]
+
+
+def test_unusable_values_in_a_processed_message_are_issues() -> None:
+    payload = json.loads(encode_processed(E))
+    payload["machine_id"] = "\ud800"
+    payload["sensor_data"]["TP2"] = 10**400
+    result = decode_processed(json.dumps(payload).encode())
+    assert [(i.field, i.code) for i in result.issues] == [
+        ("machine_id", "invalid_machine_id"),
+        ("sensor_data.TP2", "non_finite_value"),
+    ]
 
 
 def test_a_raw_event_issue_is_reported() -> None:

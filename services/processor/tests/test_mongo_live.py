@@ -9,6 +9,7 @@ identical group with a same-token tie plus higher-token copies, one conflict gro
 event and one DONE ledger entry without any copy.
 """
 
+import json
 import os
 import uuid
 from collections.abc import Iterator, Sequence
@@ -17,7 +18,7 @@ from typing import Any
 
 import pytest
 from iip_core import events as ev
-from iip_core.processing import reading_document
+from iip_core.processing import dq_entry, reading_document
 from iip_processor import cli_reconcile
 from iip_processor import loop as lp
 from iip_processor import mongo_store as ms
@@ -182,6 +183,31 @@ def test_ledger_store_end_to_end_and_redelivery(db: Database[Doc]) -> None:
 def test_validator_rejection_is_fatal(db: Database[Doc]) -> None:
     with pytest.raises(lp.FatalError, match="claim failed"):
         _backend(db).claim(["not-an-event-id"], A)  # `_id` pattern violation (code 121)
+
+
+def test_dlq_records_at_and_beyond_the_storage_limits_are_stored(
+    client: MongoClient[Doc], db: Database[Doc]
+) -> None:
+    live = client[ms.settings_from_env(os.environ).database]
+    options = _options(live, ms.COLLECTION)
+    logs = db.create_collection(ms.COLLECTION, validator=options["validator"])
+    prefix = b'{"stage":"producer","issues":[],"x":'
+    values = {
+        "deepest document": prefix + b"[" * 49 + b"]" * 49 + b"}",
+        "too deep": prefix + b"[" * 50 + b"]" * 50 + b"}",
+        "nul in a key": prefix + b'{"a\\u0000b":1}}',
+        "beyond 64 bits": prefix + b"9223372036854775808}",
+        "surrogate": prefix + b'"\\ud800"}',
+    }
+    entries = {name: dq_entry(value) for name, value in values.items()}
+    ms.MongoStore(logs).write([lp.DqWrite(e, 0, i) for i, e in enumerate(entries.values())])
+
+    stored = {d["_id"]: d for d in logs.find()}
+    assert stored[entries["deepest document"].id]["record"] == json.loads(
+        values["deepest document"]
+    )
+    for name in list(values)[1:]:
+        assert stored[entries[name].id]["record_text"] == values[name].decode()
 
 
 def test_marks_check_state_and_token(db: Database[Doc]) -> None:

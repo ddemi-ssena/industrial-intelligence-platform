@@ -55,19 +55,20 @@ to put on the DLQ.
 
 | code | meaning |
 |---|---|
-| `invalid_json` | bytes are not UTF-8 JSON |
+| `invalid_json` | bytes are not UTF-8 JSON, or they hold an integer with too many digits to read (over 4,300) |
 | `not_an_object` | top level is not a JSON object |
 | `missing_field` | a required field is absent |
 | `unexpected_field` | a field outside the six above |
 | `wrong_type` | wrong JSON type; booleans are never numbers |
 | `invalid_event_id` | not `mp3-` + 32 lowercase hex |
 | `empty_machine_id` | blank `machine_id` |
+| `invalid_machine_id` | `machine_id` longer than 128 characters, or not encodable as UTF-8 (a lone surrogate such as `\ud800`) |
 | `invalid_timestamp` | not `YYYY-MM-DDTHH:MM:SSZ`, or not a real date-time |
 | `invalid_source` | `source` is not `metropt3` |
 | `invalid_event_type` | `event_type` is not `SENSOR_READING` |
 | `missing_sensor` | a sensor is absent or `null` |
 | `unexpected_sensor` | a sensor name outside the 15 |
-| `non_finite_value` | NaN or infinity |
+| `non_finite_value` | NaN, infinity, or a number too large for a 64-bit float |
 | `invalid_digital_value` | a digital sensor other than 0 or 1 |
 | `event_id_mismatch` | well-formed `event_id` that does not match `machine_id` and `timestamp` |
 
@@ -160,7 +161,8 @@ has a usable `machine_id` and comes after all field issues.
 ## Processor-stage DLQ record
 
 A rejected `sensor.raw` message goes to `sensor.dlq` as this record. Key: the parsed
-`machine_id`, else the original key, else none. Value: compact UTF-8 JSON, keys in this order:
+`machine_id`, else the original key when it is at most 1,024 bytes, else none. Value: compact
+UTF-8 JSON, keys in this order:
 
 ```json
 {"stage":"processor","issues":[{"field":"sensor_data.TP2","code":"out_of_range"}],
@@ -172,22 +174,25 @@ A rejected `sensor.raw` message goes to `sensor.dlq` as this record. Key: the pa
 | field | meaning |
 |---|---|
 | `stage` | `processor` |
-| `issues` | the issues, in the order above |
+| `issues` | the first 100 issues, in the order above; each `field` is cut to 200 characters |
+| `issues_total` | present only when there are more than 100 issues: the full count |
 | `event_id`, `machine_id`, `timestamp` | the message's own values when well-formed, else `null` |
 | `source_topic`, `source_partition`, `source_offset` | where the rejected message was read |
-| `key` | the original key as text, or `null` when absent or not UTF-8 |
+| `key` | the original key as text (its first 1,024 bytes), or `null` when absent or not UTF-8 |
+| `key_size` | present only when the key is longer than 1,024 bytes: its full length in bytes |
 | `original_text` / `original_base64` | the original value: text when it is UTF-8, else base64 (exactly one is present) |
 | `original_truncated`, `original_size` | present only when the value is longer than 65,536 bytes: `true`, and the full value's length in bytes |
 
 No wall-clock fields: reprocessing the same message produces the same bytes.
 
 **Size bound.** At most the first 65,536 bytes of the value are embedded
-(`MAX_ORIGINAL_BYTES` in `iip_core.processing`), so the record stays far below the broker's
-~1 MB message limit even when every byte needs JSON escaping. Whether the value is kept as text
-or base64 is decided on the full value. A text prefix that ends inside a multi-byte character
-drops that partial character. Values up to the limit are embedded whole, with no extra fields.
-If Kafka still refuses an output message (for example a huge original key), the processor stops
-with exit code 1 and the error, instead of crashing; the offset stays uncommitted.
+(`MAX_ORIGINAL_BYTES` in `iip_core.processing`). Together with the limits on issues, field names,
+keys and `machine_id`, this keeps the record and its key below Kafka's 1,000,000-byte client limit
+even when every character needs JSON escaping. A lone surrogate in a field name becomes `?`.
+Whether the value is kept as text or base64 is decided on the full value. A text prefix that ends
+inside a multi-byte character drops that partial character, and a cut key does the same. A message within every limit is embedded
+whole, with no extra fields. If Kafka still refuses an output message, the processor stops with
+exit code 1 and the error; the offset stays uncommitted.
 
 ## data_quality_logs (MongoDB)
 
@@ -205,7 +210,7 @@ either stage, in the `data_quality_logs` collection of `MONGO_DATABASE` (validat
 | `machine_id` | the machine, or `null` |
 | `timestamp` | the reading's time as a UTC date, or `null` |
 | `dlq` | `{partition, offset}` of the DLQ message the document came from |
-| `record` / `record_text` | the parsed DLQ record, or its text when it cannot be stored as a document (exactly one is present) |
+| `record` / `record_text` | the parsed DLQ record, or its text when it cannot be stored as a document (exactly one is present). Not storable: a field name with a `$` prefix, `.` or NUL, a lone surrogate, an integer beyond 64 bits, or more than 50 levels of nesting |
 | `logged_at` | when the document was first written (UTC) |
 
 Writes are upserts with `$setOnInsert`, so a redelivered DLQ message neither duplicates nor

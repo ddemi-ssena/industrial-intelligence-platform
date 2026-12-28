@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal, cast
 
+import bson
 import pytest
 from confluent_kafka import KafkaError, KafkaException, TopicPartition
 from iip_core.processing import dq_entry
@@ -190,6 +191,24 @@ def test_upsert_shape_sets_on_insert_only() -> None:
     unknown = ms.document(garbage, NOW)
     assert unknown["stage"] == "unknown" and unknown["record_text"] == "garbage"
     assert "record" not in unknown
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        b'{"a\\u0000b":1}',
+        b"9223372036854775808",
+        b"1" * 5_000,
+        b'"\\ud800"',
+        b'{"\\ud800":1}',
+        b"[" * 50 + b"]" * 50,
+    ],
+    ids=["nul key", "65 bits", "5000 digits", "surrogate", "surrogate key", "too deep"],
+)
+def test_a_record_bson_cannot_hold_is_stored_as_text(extra: bytes) -> None:
+    value = b'{"stage":"producer","issues":[],"x":' + extra + b"}"
+    doc = ms.document(_write(value), NOW)
+    assert bson.decode(bson.encode(doc))["record_text"] == value.decode()
 
 
 @pytest.mark.parametrize(
