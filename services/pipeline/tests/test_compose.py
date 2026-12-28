@@ -38,6 +38,11 @@ def test_dependencies_start_with_every_profile_of_the_service(name: str) -> None
         assert rule["condition"] == expected, needed
 
 
+def test_mongo_is_healthy_only_when_other_containers_can_reach_it() -> None:
+    # The image's first start runs a setup-only server on 127.0.0.1; pinging that is too early.
+    assert '--host "$$HOSTNAME"' in SERVICES["mongo"]["healthcheck"]["test"][1]
+
+
 def test_the_app_profile_is_the_live_stack_without_the_producer() -> None:
     app = {name for name, service in SERVICES.items() if "app" in service["profiles"]}
     assert {"processor", "scorer", "api", "frontend"} <= app

@@ -1,5 +1,7 @@
 # Industrial Intelligence Platform
 
+[![CI](https://github.com/ddemi-ssena/industrial-intelligence-platform/actions/workflows/ci.yml/badge.svg)](https://github.com/ddemi-ssena/industrial-intelligence-platform/actions/workflows/ci.yml)
+
 Real-time data engineering, anomaly detection and predictive-maintenance support built on the [MetroPT-3 dataset](https://archive.ics.uci.edu/dataset/791/metropt+3+dataset). The dataset contains sensor readings from the air production unit of a single metro train, and the platform replays them as a live stream.
 
 ```
@@ -100,6 +102,26 @@ docker compose --profile ml down
 | `uv run poe test` | `pytest` across all packages |
 | `uv run poe check` | All of the above |
 
+## Tests and CI
+
+GitHub Actions ([`ci.yml`](.github/workflows/ci.yml)) runs three jobs on every push to `main` and on every pull request:
+
+| Job | What it runs |
+|---|---|
+| `python` | `uv run poe check` |
+| `frontend` | lint, typecheck, tests, build |
+| `integration` | builds every image, starts the stack without the scorer, then runs the live tests and the end-to-end test |
+
+The live tests (`*_live.py`) skip without `.env`; in CI a skip fails the job. The end-to-end test (`tests/test_end_to_end.py`) sends generated readings through the producer, Kafka, the processor, MongoDB, Redis, the API and the dashboard proxy. It writes to the real topics, so it runs only with `IIP_E2E=1`, and it refuses a stack that already holds data. Locally, give it a throwaway project; stop your own stack first, because both use the same ports:
+
+```bash
+docker compose -p iip-e2e --env-file .env.example --profile app up -d --wait kafka mongo redis mlflow processor api frontend
+IIP_E2E=1 uv run --env-file .env.example pytest tests/test_end_to_end.py
+docker compose -p iip-e2e --env-file .env.example --profile app down -v   # deletes only this project's data
+```
+
+The scorer is not part of the end-to-end test: it needs a trained champion model.
+
 ## Repository layout
 
 | Path | Purpose |
@@ -112,6 +134,7 @@ docker compose --profile ml down
 | `services/api` | FastAPI: history, live state, analytics, SSE |
 | `services/pipeline` | ELT: the MongoDB extract into the raw Parquet layer (run by Airflow) and the dbt tooling |
 | `ml/` | Training and evaluation with MLflow |
+| `tests/` | The end-to-end test across the services |
 | `dbt/` | dbt-duckdb models: staging and intermediate (docs/pipeline.md) |
 | `airflow/` | Airflow DAGs (M3) |
 | `frontend/` | React + TypeScript dashboard |

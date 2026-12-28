@@ -1,0 +1,88 @@
+# Lint, types, tests, image builds, and integration tests against real containers.
+# The same commands run locally: README.md, "Tests and CI".
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  # A newer push to a pull request replaces the older run; every run on main finishes.
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  UV_VERSION: "0.9.10"  # as in infra/compose/python/Dockerfile
+  NODE_VERSION: "24"  # as in frontend/Dockerfile
+
+jobs:
+  python:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+      - run: uv sync --locked
+      - run: uv run poe check
+
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npx vitest run
+      - run: npm run build
+
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash  # with pipefail, so a failing pytest is not hidden by tee
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+      - run: uv sync --locked
+      # Placeholder values, not secrets: the runner and its containers are discarded afterwards.
+      - run: cp .env.example .env
+      - run: docker compose config -q
+      - name: Build every image
+        run: docker compose --profile "*" build
+      # No scorer: it needs a trained champion model.
+      - name: Start the stack
+        run: docker compose --profile app up -d --wait --wait-timeout 300 kafka mongo redis mlflow processor api frontend
+      # These tests skip themselves without a stack, so a skip here means they did not run.
+      - name: Live tests
+        run: |
+          uv run --env-file .env pytest services/*/tests/*_live.py ml/tests/*_live.py | tee live.txt
+          if grep SKIPPED live.txt; then echo "live tests were skipped"; exit 1; fi
+      - name: End-to-end test
+        env:
+          IIP_E2E: "1"
+        run: |
+          uv run --env-file .env pytest tests/test_end_to_end.py | tee e2e.txt
+          if grep SKIPPED e2e.txt; then echo "the end-to-end test was skipped"; exit 1; fi
+      - name: Containers and logs
+        if: failure()
+        run: |
+          docker compose ps -a
+          docker compose --profile app logs --no-color --tail 200

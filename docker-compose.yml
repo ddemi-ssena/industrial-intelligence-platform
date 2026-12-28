@@ -170,7 +170,10 @@ services:
       - mongo-data:/data/db
     mem_limit: 1200m
     healthcheck:
-      test: ["CMD", "mongosh", "--quiet", "--eval", "quit(db.adminCommand('ping').ok ? 0 : 1)"]
+      # Through the container's network address: on a new volume the image first runs a setup-only
+      # server on 127.0.0.1 and then restarts, and a check on 127.0.0.1 would release mongo-init
+      # in the middle of that restart.
+      test: ["CMD-SHELL", "mongosh --quiet --host \"$$HOSTNAME\" --eval \"quit(db.adminCommand('ping').ok ? 0 : 1)\""]
       interval: 15s
       timeout: 10s
       retries: 10

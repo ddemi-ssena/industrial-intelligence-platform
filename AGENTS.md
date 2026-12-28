@@ -83,6 +83,11 @@ Run Python commands from the repo root and frontend commands from `frontend/`.
 - Typecheck: `uv run poe typecheck`
 - Test: `uv run poe test`
 - All Python checks: `uv run poe check`
+- End-to-end test: `IIP_E2E=1 uv run --env-file .env.example pytest tests/test_end_to_end.py`
+  (producer to dashboard proxy, without the scorer; only on a throwaway compose project, never on
+  a stack with data, which it refuses; start and removal commands in `README.md`, "Tests and CI")
+- CI: `.github/workflows/ci.yml` runs `poe check`, the frontend checks, every image build, the live
+  tests and the end-to-end test on pushes to `main` and on pull requests; a skipped live test fails
 
 **Frontend**
 
